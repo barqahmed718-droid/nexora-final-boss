@@ -1,0 +1,7 @@
+{
+  "name": "NEXORA — Your Business. Before Reality.",
+  "description": "AI-powered business planning, capital allocation, and digital twin financial simulation platform for aspiring entrepreneurs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
