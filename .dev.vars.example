@@ -1,0 +1,6 @@
+# Local Wrangler secrets template (copy to `.dev.vars` for local `wrangler dev`; never commit `.dev.vars`)
+GEMINI_API_KEY="MY_GEMINI_API_KEY"
+GEMINI_PRIMARY_MODEL="gemini-4-hydrogen"
+GEMINI_FALLBACK_MODEL="gemini-3.1-flash-lite"
+APP_URL=""
+CORS_ALLOWED_ORIGINS=""
