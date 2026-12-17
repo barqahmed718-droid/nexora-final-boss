@@ -32,6 +32,15 @@ import {
   runMonteCarloSimulation,
 } from '../../engine/financialEngine';
 import {
+  Button,
+  EmptyState,
+  InputField,
+  LedgerCard,
+  SegmentedControl,
+  SelectField,
+  StatusBadge,
+} from '../common/UiPrimitives';
+import {
   BreakEvenCurveChart,
   MonteCarloHistogramChart,
   ScenarioComparisonChart,
@@ -72,6 +81,37 @@ interface SimulatorViewProps {
   monteCarloConfig: MonteCarloConfig;
   onUpdateMonteCarloConfig: (cfg: MonteCarloConfig) => void;
 }
+
+const PRESET_OPTIONS = [
+  { id: 'baseline', label: 'Baseline' },
+  { id: 'optimistic', label: 'Optimistic' },
+  { id: 'realistic', label: 'Realistic' },
+  { id: 'pessimistic', label: 'Pessimistic' },
+] as const;
+
+const WORKBENCH_TABS: ReadonlyArray<{ id: SimulatorTab; label: string }> = [
+  { id: 'controls', label: 'Control Lab & Break-Even' },
+  { id: 'scenarios', label: 'Scenario Laboratory' },
+  { id: 'sensitivity', label: 'Sensitivity Analysis' },
+  { id: 'montecarlo', label: 'Monte Carlo Simulation' },
+  { id: 'timeline', label: 'Time-Based (1M–24M)' },
+];
+
+const CONTROL_GROUPS = [
+  { id: 'pricing', label: 'Pricing' },
+  { id: 'demand', label: 'Demand' },
+  { id: 'costs', label: 'Costs' },
+  { id: 'operations', label: 'Operations' },
+  { id: 'marketing', label: 'Marketing' },
+] as const;
+
+const HORIZON_OPTIONS = [
+  { id: '1', label: '1M' },
+  { id: '3', label: '3M' },
+  { id: '6', label: '6M' },
+  { id: '12', label: '12M' },
+  { id: '24', label: '24M' },
+] as const;
 
 export const SimulatorView: React.FC<SimulatorViewProps> = ({
   plan,
@@ -121,6 +161,13 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
     baselineFinancials.breakEvenUnits !== null
       ? simulatedFinancials.breakEvenUnits - baselineFinancials.breakEvenUnits
       : null;
+
+  const isDeviated =
+    scenarioMode !== 'baseline' ||
+    revDelta !== 0 ||
+    profitDelta !== 0 ||
+    costDelta !== 0 ||
+    beDelta !== 0;
 
   const sensitivityRows = useMemo(
     () =>
@@ -375,119 +422,111 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
     ],
   };
 
+  const riskTone =
+    simulatedFinancials.overallRiskScore >= 70
+      ? 'danger'
+      : simulatedFinancials.overallRiskScore >= 48
+        ? 'warning'
+        : 'positive';
+
+  const statusTone =
+    simulatedFinancials.breakEvenStatus === 'Profitable'
+      ? 'positive'
+      : simulatedFinancials.breakEvenStatus === 'Near Break-Even'
+        ? 'warning'
+        : 'danger';
+
+  const renderDeltaLabel = (delta: number, isCost = false) => {
+    if (delta === 0) {
+      return <span className="text-[var(--color-text-muted)]">Matches baseline</span>;
+    }
+    const favorable = isCost ? delta < 0 : delta > 0;
+    return (
+      <span
+        className={
+          favorable
+            ? 'text-[var(--color-positive)] font-semibold'
+            : 'text-[var(--color-danger)] font-semibold'
+        }
+      >
+        {formatEGP(delta, true)} vs base
+      </span>
+    );
+  };
+
   return (
-    <div className="space-y-6">
-      {/* A. Simulation Workspace Header & Primary Laboratory Controls */}
-      <section className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-5 space-y-4">
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-[#8992AA]">
-              <span className="font-semibold text-[#7957FF] dark:text-[#35D8F2]">
+    <div className="space-y-5">
+      {/* A. Simulation Workbench Header & Toolbar */}
+      <LedgerCard className="p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
+              <span className="font-semibold text-[var(--color-analytical)]">
                 Digital Twin Laboratory
               </span>
-              <span aria-hidden="true">·</span>
-              <span>{plan.name}</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Active Mode: <strong className="uppercase text-slate-900 dark:text-white">{scenarioMode}</strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>Status: {simulatedFinancials.breakEvenStatus}</span>
+              <span aria-hidden="true">/</span>
+              <span className="font-medium text-[var(--color-text-primary)]">{plan.name}</span>
+              <StatusBadge tone={scenarioMode === 'custom' ? 'accent' : 'neutral'}>
+                Mode: {scenarioMode.toUpperCase()}
+              </StatusBadge>
+              <StatusBadge tone={statusTone}>{simulatedFinancials.breakEvenStatus}</StatusBadge>
             </div>
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-[#F7F8FC]">
+            <h1 className="nexora-page-title text-[var(--color-text-primary)]">
               Business Digital Twin Simulator
             </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onRunSimulation}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-gradient-to-r from-[#7957FF] to-[#35D8F2] hover:opacity-95 text-white text-xs font-bold shadow-sm whitespace-nowrap"
-            >
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 shrink-0">
+            <Button variant="primary" size="sm" onClick={onRunSimulation}>
               <Play className="h-3.5 w-3.5 fill-current" />
-              <span>RUN SIMULATION</span>
-            </button>
-            <button
-              type="button"
-              onClick={onUndo}
-              disabled={!canUndo}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-[#242B4D] text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-[#141A35] whitespace-nowrap"
-            >
+              <span>Run Simulation</span>
+            </Button>
+            <Button variant="secondary" size="sm" onClick={onUndo} disabled={!canUndo}>
               <Undo2 className="h-3.5 w-3.5" />
-              <span>Undo Changes</span>
-            </button>
-            <button
-              type="button"
-              onClick={onResetBaseline}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-[#242B4D] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#141A35] whitespace-nowrap"
-            >
+              <span>Undo</span>
+            </Button>
+            <Button variant="secondary" size="sm" onClick={onResetBaseline}>
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset to Baseline</span>
-            </button>
-            <button
-              type="button"
-              onClick={onDuplicateActiveScenario}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-[#242B4D] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#141A35] whitespace-nowrap"
-            >
+              <span>Reset</span>
+            </Button>
+            <Button variant="secondary" size="sm" onClick={onDuplicateActiveScenario}>
               <Copy className="h-3.5 w-3.5" />
-              <span>Duplicate Scenario</span>
-            </button>
-            <button
-              type="button"
+              <span>Duplicate</span>
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => onChangeTab('scenarios')}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-[#242B4D] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#141A35] whitespace-nowrap"
             >
-              <GitCompare className="h-3.5 w-3.5 text-[#B6A6FF]" />
-              <span>Compare Results</span>
-            </button>
-            <button
-              type="button"
-              onClick={onExportPDF}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-[#242B4D] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#141A35] whitespace-nowrap"
-            >
-              <FileDown className="h-3.5 w-3.5 text-[#35D8F2]" />
-              <span>Export PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={onExportCSV}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-[#242B4D] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#141A35] whitespace-nowrap"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5 text-[#31C48D]" />
-              <span>CSV</span>
-            </button>
+              <GitCompare className="h-3.5 w-3.5 text-[var(--color-accent)]" />
+              <span>Compare</span>
+            </Button>
+            <div className="inline-flex items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface-secondary)] p-0.5">
+              <Button variant="ghost" size="sm" onClick={onExportPDF}>
+                <FileDown className="h-3.5 w-3.5 text-[var(--color-analytical)]" />
+                <span>PDF</span>
+              </Button>
+              <Button variant="ghost" size="sm" onClick={onExportCSV}>
+                <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--color-positive)]" />
+                <span>CSV</span>
+              </Button>
+            </div>
           </div>
         </div>
 
-        {/* Scenario Mode Selector + Stress Test Presets */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-[#242B4D]">
-          <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D]">
-            {(
-              [
-                { id: 'baseline', label: 'BASELINE' },
-                { id: 'optimistic', label: 'OPTIMISTIC' },
-                { id: 'realistic', label: 'REALISTIC' },
-                { id: 'pessimistic', label: 'PESSIMISTIC' },
-              ] as const
-            ).map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => onApplyPreset(m.id)}
-                className={`px-3 py-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                  scenarioMode === m.id
-                    ? 'bg-[#7957FF] text-white'
-                    : 'text-slate-600 dark:text-[#8992AA] hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
+        {/* Scenario Mode Selector + Stress Triggers */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-[var(--color-border)]">
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedControl
+              ariaLabel="Scenario preset mode"
+              options={PRESET_OPTIONS}
+              value={scenarioMode === 'custom' ? 'baseline' : scenarioMode}
+              onChange={(mode) => onApplyPreset(mode)}
+              variant={scenarioMode === 'custom' ? 'surface' : 'accent'}
+              size="xs"
+            />
             {scenarioMode === 'custom' && (
-              <span className="px-2.5 py-1 text-[11px] font-semibold text-[#35D8F2]">
-                CUSTOM
-              </span>
+              <StatusBadge tone="analytical">Custom Variables Active</StatusBadge>
             )}
           </div>
 
@@ -495,7 +534,7 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
             <button
               type="button"
               onClick={onApplyRawMaterialSpike20}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6B94A]/15 border border-[#F6B94A]/40 text-amber-700 dark:text-[#F6B94A] text-xs font-semibold hover:bg-[#F6B94A]/25"
+              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-[var(--radius-md)] bg-[var(--color-warning-subtle)] border border-[var(--color-warning-border)] text-[var(--color-warning)] text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer"
             >
               <TrendingDown className="h-3.5 w-3.5" />
               <span>+20% Raw Material Cost</span>
@@ -503,183 +542,220 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
             <button
               type="button"
               onClick={onApplyDemandDrop15}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FF657A]/15 border border-[#FF657A]/40 text-rose-700 dark:text-[#FF657A] text-xs font-semibold hover:bg-[#FF657A]/25"
+              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-[var(--radius-md)] bg-[var(--color-danger-subtle)] border border-[var(--color-danger-border)] text-[var(--color-danger)] text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer"
             >
               <TrendingDown className="h-3.5 w-3.5" />
               <span>-15% Monthly Demand</span>
             </button>
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() =>
                 onAskAdvisor(
                   `Analyze my active ${scenarioMode.toUpperCase()} simulation for ${plan.name}. Explain what happened to revenue, net profit, cash flow, and break-even compared to the baseline, and suggest practical alternatives.`
                 )
               }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#7957FF]/15 border border-[#7957FF]/40 text-[#7957FF] dark:text-[#B6A6FF] text-xs font-semibold hover:bg-[#7957FF]/25"
             >
-              <Bot className="h-3.5 w-3.5" />
-              <span>ASK AI ADVISOR</span>
-            </button>
+              <Bot className="h-3.5 w-3.5 text-[var(--color-accent)]" />
+              <span>Ask AI Advisor</span>
+            </Button>
           </div>
         </div>
-      </section>
+      </LedgerCard>
 
-      {/* Live Advanced Outputs Strip (Absolute + % Change vs Baseline) */}
-      <section className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-3">
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-3.5">
-          <p className="text-[11px] text-slate-400">Revenue Forecast</p>
-          <p className="mt-1 text-base font-bold font-mono-num text-[#0284C7] dark:text-[#35D8F2]">
-            {formatEGP(simulatedFinancials.monthlyRevenue)}
-          </p>
-          <p className="text-[10px] font-mono-num text-slate-500">
-            {formatEGP(revDelta, true)}
-          </p>
+      {/* B. Structured Outcomes Ledger (Non-wrapping 2x4 Responsive Readouts) */}
+      <LedgerCard variant="inset" className="p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-[var(--color-text-primary)]">
+            Live Financial Impact vs. Baseline
+          </span>
+          {isDeviated ? (
+            <span className="font-mono-num text-[var(--color-text-secondary)]">
+              Baseline Net {formatEGP(baselineFinancials.netProfit, true)} → Simulated{' '}
+              <strong
+                className={
+                  simulatedFinancials.netProfit >= 0
+                    ? 'text-[var(--color-positive)]'
+                    : 'text-[var(--color-danger)]'
+                }
+              >
+                {formatEGP(simulatedFinancials.netProfit, true)}
+              </strong>{' '}
+              ({formatEGP(profitDelta, true)})
+            </span>
+          ) : (
+            <span className="text-[var(--color-text-muted)]">
+              Operating parameters match baseline
+            </span>
+          )}
         </div>
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-3.5">
-          <p className="text-[11px] text-slate-400">Net Profit</p>
-          <p
-            className={`mt-1 text-base font-bold font-mono-num ${
-              simulatedFinancials.netProfit >= 0 ? 'text-[#31C48D]' : 'text-[#FF657A]'
-            }`}
-          >
-            {formatEGP(simulatedFinancials.netProfit, true)}
-          </p>
-          <p className="text-[10px] font-mono-num text-slate-500">
-            {formatEGP(profitDelta, true)}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-3.5">
-          <p className="text-[11px] text-slate-400">Total Costs</p>
-          <p className="mt-1 text-base font-bold font-mono-num text-[#F6B94A]">
-            {formatEGP(simulatedFinancials.totalMonthlyExpenses)}
-          </p>
-          <p className="text-[10px] font-mono-num text-slate-500">
-            {formatEGP(costDelta, true)}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-3.5">
-          <p className="text-[11px] text-slate-400">Monthly Cash Flow</p>
-          <p className="mt-1 text-base font-bold font-mono-num text-slate-900 dark:text-white">
-            {formatEGP(simulatedFinancials.monthlyCashFlow, true)}
-          </p>
-          <p className="text-[10px] font-mono-num text-slate-500">
-            {formatEGP(cashDelta, true)}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-3.5">
-          <p className="text-[11px] text-slate-400">Break-Even</p>
-          <p className="mt-1 text-base font-bold font-mono-num text-slate-900 dark:text-white">
-            {simulatedFinancials.breakEvenUnits !== null
-              ? `${simulatedFinancials.breakEvenUnits} ${plan.unitLabel}s`
-              : 'Unviable'}
-          </p>
-          <p className="text-[10px] font-mono-num text-slate-500">
-            {beDelta === null ? '—' : `${beDelta > 0 ? `+${beDelta}` : beDelta} units`}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-3.5">
-          <p className="text-[11px] text-slate-400">Profit Margin</p>
-          <p className="mt-1 text-base font-bold font-mono-num text-slate-900 dark:text-white">
-            {formatPercent(simulatedFinancials.profitMarginPct)}
-          </p>
-          <p className="text-[10px] font-mono-num text-slate-500">
-            ROI: {formatPercent(simulatedFinancials.roiAnnualPct)}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-3.5">
-          <p className="text-[11px] text-slate-400">Capacity Util.</p>
-          <p className="mt-1 text-base font-bold font-mono-num text-slate-900 dark:text-white">
-            {simulatedFinancials.capacityUtilizationPct.toFixed(0)}%
-          </p>
-          <p className="text-[10px] font-mono-num text-slate-500">
-            Cap. Util: {simulatedFinancials.capitalUtilizationPct.toFixed(0)}%
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-3.5">
-          <p className="text-[11px] text-slate-400">Risk Score</p>
-          <p
-            className={`mt-1 text-base font-bold font-mono-num ${
-              simulatedFinancials.overallRiskScore >= 70
-                ? 'text-[#FF657A]'
-                : simulatedFinancials.overallRiskScore >= 48
-                  ? 'text-[#F6B94A]'
-                  : 'text-[#31C48D]'
-            }`}
-          >
-            {simulatedFinancials.overallRiskScore}/100
-          </p>
-          <p className="text-[10px] text-slate-500">{simulatedFinancials.riskLevel}</p>
-        </div>
-      </section>
 
-      {/* Laboratory Module Sub-Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#10152B] border border-slate-200 dark:border-[#242B4D]">
-        {(
-          [
-            { id: 'controls', label: 'Control Lab & Break-Even' },
-            { id: 'scenarios', label: 'Scenario Laboratory' },
-            { id: 'sensitivity', label: 'Sensitivity Analysis' },
-            { id: 'montecarlo', label: 'Monte Carlo Simulation' },
-            { id: 'timeline', label: 'Time-Based Simulation (1M–24M)' },
-          ] as const
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => onChangeTab(tab.id)}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-              activeTab === tab.id
-                ? 'bg-[#7957FF] text-white'
-                : 'text-slate-600 dark:text-[#8992AA] hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1 min-w-0">
+            <p className="nexora-label">Revenue Forecast</p>
+            <p className="text-base sm:text-lg font-bold nexora-metric text-[var(--color-analytical)] whitespace-nowrap">
+              {formatEGP(simulatedFinancials.monthlyRevenue)}
+            </p>
+            <p className="text-[11px] font-mono-num">{renderDeltaLabel(revDelta)}</p>
+          </div>
+
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1 min-w-0">
+            <p className="nexora-label">Net Profit</p>
+            <p
+              className={`text-base sm:text-lg font-bold nexora-metric whitespace-nowrap ${
+                simulatedFinancials.netProfit >= 0
+                  ? 'text-[var(--color-positive)]'
+                  : 'text-[var(--color-danger)]'
+              }`}
+            >
+              {formatEGP(simulatedFinancials.netProfit, true)}
+            </p>
+            <p className="text-[11px] font-mono-num">{renderDeltaLabel(profitDelta)}</p>
+          </div>
+
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1 min-w-0">
+            <p className="nexora-label">Total Costs</p>
+            <p className="text-base sm:text-lg font-bold nexora-metric text-[var(--color-warning)] whitespace-nowrap">
+              {formatEGP(simulatedFinancials.totalMonthlyExpenses)}
+            </p>
+            <p className="text-[11px] font-mono-num">{renderDeltaLabel(costDelta, true)}</p>
+          </div>
+
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1 min-w-0">
+            <p className="nexora-label">Monthly Cash Flow</p>
+            <p className="text-base sm:text-lg font-bold nexora-metric text-[var(--color-text-primary)] whitespace-nowrap">
+              {formatEGP(simulatedFinancials.monthlyCashFlow, true)}
+            </p>
+            <p className="text-[11px] font-mono-num">{renderDeltaLabel(cashDelta)}</p>
+          </div>
+
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1 min-w-0">
+            <p className="nexora-label">Break-Even</p>
+            <p className="text-base sm:text-lg font-bold nexora-metric text-[var(--color-text-primary)] whitespace-nowrap">
+              {simulatedFinancials.breakEvenUnits !== null
+                ? `${simulatedFinancials.breakEvenUnits} ${plan.unitLabel}s`
+                : 'Unviable'}
+            </p>
+            <p className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+              {beDelta === null
+                ? '—'
+                : beDelta === 0
+                  ? 'Matches baseline'
+                  : `${beDelta > 0 ? `+${beDelta}` : beDelta} units`}
+            </p>
+          </div>
+
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1 min-w-0">
+            <p className="nexora-label">Profit Margin</p>
+            <p className="text-base sm:text-lg font-bold nexora-metric text-[var(--color-text-primary)] whitespace-nowrap">
+              {formatPercent(simulatedFinancials.profitMarginPct)}
+            </p>
+            <p className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+              ROI {formatPercent(simulatedFinancials.roiAnnualPct)}
+            </p>
+          </div>
+
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1 min-w-0">
+            <p className="nexora-label">Capacity Util.</p>
+            <p className="text-base sm:text-lg font-bold nexora-metric text-[var(--color-text-primary)] whitespace-nowrap">
+              {simulatedFinancials.capacityUtilizationPct.toFixed(0)}%
+            </p>
+            <p className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+              Cap. Util {simulatedFinancials.capitalUtilizationPct.toFixed(0)}%
+            </p>
+          </div>
+
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1 min-w-0">
+            <p className="nexora-label">Risk Score</p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={`text-base sm:text-lg font-bold nexora-metric whitespace-nowrap ${
+                  riskTone === 'danger'
+                    ? 'text-[var(--color-danger)]'
+                    : riskTone === 'warning'
+                      ? 'text-[var(--color-warning)]'
+                      : 'text-[var(--color-positive)]'
+                }`}
+              >
+                {simulatedFinancials.overallRiskScore}/100
+              </span>
+              <StatusBadge tone={riskTone}>{simulatedFinancials.riskLevel}</StatusBadge>
+            </div>
+            <p className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+              CM {formatEGPDecimal(simulatedFinancials.contributionMarginPerUnit)}/{plan.unitLabel}
+            </p>
+          </div>
+        </div>
+      </LedgerCard>
+
+      {/* C. Architectural Underline Workbench Navigation */}
+      <nav
+        aria-label="Simulator modules"
+        className="flex items-center gap-1 overflow-x-auto border-b border-[var(--color-border)]"
+      >
+        {WORKBENCH_TABS.map((tab) => {
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => onChangeTab(tab.id)}
+              className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+                active
+                  ? 'border-[var(--color-accent)] text-[var(--color-text-primary)]'
+                  : 'border-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </nav>
 
       {/* TAB 1: Control Lab & Break-Even */}
       {activeTab === 'controls' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-          <section className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-5 space-y-5">
-            <div className="flex flex-wrap gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#141A35]">
-              {(['pricing', 'demand', 'costs', 'operations', 'marketing'] as const).map(
-                (grp) => (
-                  <button
-                    key={grp}
-                    type="button"
-                    onClick={() => setControlGroup(grp)}
-                    className={`flex-1 px-2.5 py-1.5 rounded-md text-[11px] font-semibold capitalize transition-colors ${
-                      controlGroup === grp
-                        ? 'bg-[#7957FF] text-white'
-                        : 'text-slate-600 dark:text-[#8992AA] hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {grp}
-                  </button>
-                )
-              )}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          <LedgerCard className="xl:col-span-5 p-4 sm:p-5 space-y-5">
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                  Operating Variable Controls
+                </h2>
+                <span className="text-[11px] text-[var(--color-text-muted)]">
+                  Real-time ledger updates
+                </span>
+              </div>
+              <SegmentedControl
+                ariaLabel="Operating variable categories"
+                options={CONTROL_GROUPS}
+                value={controlGroup}
+                onChange={setControlGroup}
+                size="xs"
+                variant="accent"
+              />
             </div>
 
             <div className="space-y-4">
               {controlSpecs[controlGroup].map((spec) => {
                 const val = variables[spec.key];
                 const base = plan.baselineVariables[spec.key];
+                const changed = Math.abs(val - base) > 0.001;
                 return (
                   <div
                     key={spec.key}
-                    className="space-y-1.5 pb-3 border-b border-slate-100 dark:border-[#242B4D] last:border-b-0 last:pb-0"
+                    className="space-y-2 pb-3.5 border-b border-[var(--color-border)] last:border-b-0 last:pb-0"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <label
                         htmlFor={`ctrl-${spec.key}`}
-                        className="text-xs font-medium text-slate-700 dark:text-slate-200"
+                        className="text-xs font-medium text-[var(--color-text-primary)]"
                       >
                         {spec.label}
                       </label>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <input
                           id={`ctrl-${spec.key}`}
+                          name={`ctrl-${spec.key}`}
                           type="number"
                           min={spec.min}
                           step={spec.step}
@@ -687,14 +763,16 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                           onChange={(e) =>
                             onChangeVariable(spec.key, Number(e.target.value) || 0)
                           }
-                          className="w-24 rounded-md bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-2 py-1 text-right text-xs font-mono-num text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
+                          className="w-22 min-h-[34px] rounded-[var(--radius-sm)] bg-[var(--color-surface-secondary)] border border-[var(--color-border-interactive)] px-2 py-1 text-right text-xs font-mono-num text-[var(--color-text-primary)] focus:outline-none focus:border-[var(--color-accent)]"
                         />
-                        <span className="text-[11px] text-slate-400 w-9">
+                        <span className="text-[11px] text-[var(--color-text-muted)] w-9">
                           {spec.suffix}
                         </span>
                       </div>
                     </div>
                     <input
+                      id={`range-${spec.key}`}
+                      aria-label={spec.label}
                       type="range"
                       min={spec.min}
                       max={spec.max}
@@ -703,91 +781,199 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                       onChange={(e) => onChangeVariable(spec.key, Number(e.target.value))}
                       className="nexora-slider"
                     />
-                    <div className="flex justify-between text-[10px] font-mono-num text-slate-400">
-                      <span>Baseline: {base}</span>
-                      <span>
-                        {val === base
-                          ? 'Unchanged'
-                          : `${val > base ? '+' : ''}${(val - base).toFixed(1)}`}
+                    <div className="flex justify-between text-[11px] font-mono-num">
+                      <span className="text-[var(--color-text-muted)]">Baseline: {base}</span>
+                      <span
+                        className={
+                          changed
+                            ? 'text-[var(--color-accent)] font-semibold'
+                            : 'text-[var(--color-text-muted)]'
+                        }
+                      >
+                        {changed
+                          ? `${val > base ? '+' : ''}${(val - base).toFixed(1)}`
+                          : 'Unchanged'}
                       </span>
                     </div>
                   </div>
                 );
               })}
             </div>
-          </section>
+          </LedgerCard>
 
-          <div className="xl:col-span-7 space-y-6">
-            <section className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Cost-Volume-Profit & Break-Even Curve
-                </h2>
-                <span className="text-xs font-mono-num text-[#31C48D]">
-                  Contribution Margin: {formatEGPDecimal(simulatedFinancials.contributionMarginPerUnit)}/{plan.unitLabel}
-                </span>
+          <div className="xl:col-span-7 space-y-5">
+            <LedgerCard className="p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                    Cost-Volume-Profit &amp; Break-Even Curve
+                  </h2>
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    Unit economics sensitivity across monthly sales volume
+                  </p>
+                </div>
+                <StatusBadge tone="positive">
+                  CM: {formatEGPDecimal(simulatedFinancials.contributionMarginPerUnit)}/{plan.unitLabel}
+                </StatusBadge>
               </div>
               <BreakEvenCurveChart
                 variables={variables}
                 financials={simulatedFinancials}
                 unitLabel={plan.unitLabel}
               />
-            </section>
+            </LedgerCard>
+
+            {/* Compact Before / After Comparison Table */}
+            <LedgerCard variant="inset" className="p-4 sm:p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="nexora-card-title text-[var(--color-text-primary)]">
+                  Baseline vs. Simulated Ledger Check
+                </h2>
+                <span className="text-[11px] text-[var(--color-text-muted)]">
+                  Instant variance summary
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--color-border)] text-[var(--color-text-muted)]">
+                      <th className="py-2 pr-3 font-medium">Financial Metric</th>
+                      <th className="py-2 px-3 text-right font-medium">Baseline</th>
+                      <th className="py-2 px-3 text-right font-medium">Simulated</th>
+                      <th className="py-2 pl-3 text-right font-medium">Delta</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--color-border)] font-mono-num">
+                    <tr>
+                      <td className="py-2 pr-3 font-sans font-medium text-[var(--color-text-secondary)]">
+                        Monthly Revenue
+                      </td>
+                      <td className="py-2 px-3 text-right text-[var(--color-text-muted)] whitespace-nowrap">
+                        {formatEGP(baselineFinancials.monthlyRevenue)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-semibold text-[var(--color-text-primary)] whitespace-nowrap">
+                        {formatEGP(simulatedFinancials.monthlyRevenue)}
+                      </td>
+                      <td className="py-2 pl-3 text-right whitespace-nowrap">
+                        {renderDeltaLabel(revDelta)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2 pr-3 font-sans font-medium text-[var(--color-text-secondary)]">
+                        Total Monthly Expenses
+                      </td>
+                      <td className="py-2 px-3 text-right text-[var(--color-text-muted)] whitespace-nowrap">
+                        {formatEGP(baselineFinancials.totalMonthlyExpenses)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-semibold text-[var(--color-text-primary)] whitespace-nowrap">
+                        {formatEGP(simulatedFinancials.totalMonthlyExpenses)}
+                      </td>
+                      <td className="py-2 pl-3 text-right whitespace-nowrap">
+                        {renderDeltaLabel(costDelta, true)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2 pr-3 font-sans font-medium text-[var(--color-text-secondary)]">
+                        Net Profit
+                      </td>
+                      <td className="py-2 px-3 text-right text-[var(--color-text-muted)] whitespace-nowrap">
+                        {formatEGP(baselineFinancials.netProfit, true)}
+                      </td>
+                      <td
+                        className={`py-2 px-3 text-right font-semibold whitespace-nowrap ${
+                          simulatedFinancials.netProfit >= 0
+                            ? 'text-[var(--color-positive)]'
+                            : 'text-[var(--color-danger)]'
+                        }`}
+                      >
+                        {formatEGP(simulatedFinancials.netProfit, true)}
+                      </td>
+                      <td className="py-2 pl-3 text-right whitespace-nowrap">
+                        {renderDeltaLabel(profitDelta)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2 pr-3 font-sans font-medium text-[var(--color-text-secondary)]">
+                        Break-Even Threshold
+                      </td>
+                      <td className="py-2 px-3 text-right text-[var(--color-text-muted)] whitespace-nowrap">
+                        {baselineFinancials.breakEvenUnits !== null
+                          ? `${baselineFinancials.breakEvenUnits} ${plan.unitLabel}s`
+                          : 'Unviable'}
+                      </td>
+                      <td className="py-2 px-3 text-right font-semibold text-[var(--color-text-primary)] whitespace-nowrap">
+                        {simulatedFinancials.breakEvenUnits !== null
+                          ? `${simulatedFinancials.breakEvenUnits} ${plan.unitLabel}s`
+                          : 'Unviable'}
+                      </td>
+                      <td className="py-2 pl-3 text-right text-[var(--color-text-muted)] whitespace-nowrap">
+                        {beDelta === null
+                          ? '—'
+                          : beDelta === 0
+                            ? '0'
+                            : `${beDelta > 0 ? `+${beDelta}` : beDelta} units`}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </LedgerCard>
 
             {/* Save Scenario Snapshot Box */}
-            <section className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-5 space-y-3">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+            <LedgerCard className="p-5 space-y-3">
+              <h2 className="nexora-card-title text-[var(--color-text-primary)]">
                 Save Current Simulation to Scenario Laboratory
               </h2>
               <form onSubmit={handleSaveSnapshot} className="flex flex-wrap items-center gap-2.5">
-                <input
+                <InputField
+                  id="save-scenario-name"
+                  name="scenarioName"
                   type="text"
                   value={scenarioName}
                   onChange={(e) => setScenarioName(e.target.value)}
                   placeholder="Scenario name (e.g., +20% Beans & -15% Demand)"
-                  className="flex-1 min-w-[200px] rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  className="flex-1 min-w-[200px]"
                   required
                 />
-                <input
+                <InputField
+                  id="save-scenario-notes"
+                  name="scenarioNotes"
                   type="text"
                   value={scenarioNotes}
                   onChange={(e) => setScenarioNotes(e.target.value)}
                   placeholder="Assumption notes"
-                  className="flex-1 min-w-[180px] rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  className="flex-1 min-w-[160px]"
                 />
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#7957FF] hover:bg-[#6642F0] text-white text-xs font-semibold whitespace-nowrap"
-                >
+                <Button type="submit" variant="primary" size="md">
                   <BookmarkPlus className="h-3.5 w-3.5" />
                   <span>Save Scenario</span>
-                </button>
+                </Button>
               </form>
-            </section>
+            </LedgerCard>
           </div>
         </div>
       )}
 
       {/* TAB 2: Scenario Laboratory */}
       {activeTab === 'scenarios' && (
-        <section className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-6">
+        <LedgerCard className="p-5 sm:p-6 space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Scenario Laboratory & Multi-Scenario Comparison
+              <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                Scenario Laboratory &amp; Multi-Scenario Comparison
               </h2>
-              <p className="text-xs text-slate-500 dark:text-[#8992AA]">
-                Compare BASELINE, OPTIMISTIC, REALISTIC, PESSIMISTIC, and CUSTOM saved scenarios.
+              <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+                Compare BASELINE, OPTIMISTIC, REALISTIC, PESSIMISTIC, and CUSTOM saved models.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowAllComparison(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-gradient-to-r from-[#7957FF] to-[#35D8F2] text-white text-xs font-bold"
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setShowAllComparison((prev) => !prev)}
             >
               <GitCompare className="h-3.5 w-3.5" />
-              <span>COMPARE ALL SCENARIOS</span>
-            </button>
+              <span>{showAllComparison ? 'Comparing All Scenarios' : 'Compare All Scenarios'}</span>
+            </Button>
           </div>
 
           {showAllComparison && (
@@ -809,114 +995,144 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
             />
           )}
 
-          <div className="overflow-x-auto pt-2">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-[#242B4D] text-slate-500 dark:text-[#8992AA]">
-                  <th className="py-2.5 pr-3">Scenario</th>
-                  <th className="py-2.5 px-3 text-right">Revenue</th>
-                  <th className="py-2.5 px-3 text-right">Total Cost</th>
-                  <th className="py-2.5 px-3 text-right">Net Profit</th>
-                  <th className="py-2.5 px-3 text-right">vs Baseline</th>
-                  <th className="py-2.5 px-3 text-right">Break-Even</th>
-                  <th className="py-2.5 px-3 text-right">Risk</th>
-                  <th className="py-2.5 pl-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-[#242B4D]">
-                {plan.savedScenarios.map((s) => {
-                  const diff = s.financials.netProfit - baselineFinancials.netProfit;
-                  return (
-                    <tr key={s.id} className="hover:bg-slate-50 dark:hover:bg-[#141A35]">
-                      <td className="py-3 pr-3">
-                        <p className="font-semibold text-slate-900 dark:text-white">{s.name}</p>
-                        <p className="text-[11px] text-slate-500 dark:text-[#8992AA]">
-                          {s.notes}
-                        </p>
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono-num">
-                        {formatEGP(s.financials.monthlyRevenue)}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono-num">
-                        {formatEGP(s.financials.totalMonthlyExpenses)}
-                      </td>
-                      <td
-                        className={`py-3 px-3 text-right font-mono-num font-semibold ${
-                          s.financials.netProfit >= 0 ? 'text-[#31C48D]' : 'text-[#FF657A]'
-                        }`}
+          {plan.savedScenarios.length === 0 ? (
+            <EmptyState
+              title="No saved scenarios yet"
+              description="Save snapshots from Control Lab to track alternative operating conditions side by side."
+            />
+          ) : (
+            <div className="overflow-x-auto pt-2">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--color-border)] text-[var(--color-text-muted)]">
+                    <th className="py-2.5 pr-3 font-medium">Scenario</th>
+                    <th className="py-2.5 px-3 text-right font-medium">Revenue</th>
+                    <th className="py-2.5 px-3 text-right font-medium">Total Cost</th>
+                    <th className="py-2.5 px-3 text-right font-medium">Net Profit</th>
+                    <th className="py-2.5 px-3 text-right font-medium">vs Baseline</th>
+                    <th className="py-2.5 px-3 text-right font-medium">Break-Even</th>
+                    <th className="py-2.5 px-3 text-right font-medium">Risk</th>
+                    <th className="py-2.5 pl-3 text-right font-medium">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--color-border)]">
+                  {plan.savedScenarios.map((s) => {
+                    const diff = s.financials.netProfit - baselineFinancials.netProfit;
+                    return (
+                      <tr
+                        key={s.id}
+                        className="hover:bg-[var(--color-surface-hover)]/60 transition-colors"
                       >
-                        {formatEGP(s.financials.netProfit, true)}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono-num text-slate-500">
-                        {diff === 0 ? '—' : formatEGP(diff, true)}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono-num">
-                        {s.financials.breakEvenUnits ?? 'Unviable'}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono-num">
-                        {s.financials.overallRiskScore}/100
-                      </td>
-                      <td className="py-3 pl-3 text-right">
-                        <div className="inline-flex items-center gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() => onLoadScenario(s)}
-                            className="text-[#7957FF] dark:text-[#35D8F2] font-semibold hover:underline"
-                          >
-                            Load
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteScenario(s.id)}
-                            aria-label={`Delete ${s.name}`}
-                            className="text-slate-400 hover:text-[#FF657A]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
+                        <td className="py-3 pr-3">
+                          <p className="font-semibold text-[var(--color-text-primary)]">
+                            {s.name}
+                          </p>
+                          <p className="text-[11px] text-[var(--color-text-muted)]">{s.notes}</p>
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-num whitespace-nowrap">
+                          {formatEGP(s.financials.monthlyRevenue)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-num whitespace-nowrap">
+                          {formatEGP(s.financials.totalMonthlyExpenses)}
+                        </td>
+                        <td
+                          className={`py-3 px-3 text-right font-mono-num font-semibold whitespace-nowrap ${
+                            s.financials.netProfit >= 0
+                              ? 'text-[var(--color-positive)]'
+                              : 'text-[var(--color-danger)]'
+                          }`}
+                        >
+                          {formatEGP(s.financials.netProfit, true)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-num text-[var(--color-text-muted)] whitespace-nowrap">
+                          {diff === 0 ? '—' : formatEGP(diff, true)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-num whitespace-nowrap">
+                          {s.financials.breakEvenUnits ?? 'Unviable'}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-num whitespace-nowrap">
+                          {s.financials.overallRiskScore}/100
+                        </td>
+                        <td className="py-3 pl-3 text-right">
+                          <div className="inline-flex items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => onLoadScenario(s)}
+                              className="text-[var(--color-accent)] font-semibold hover:underline cursor-pointer"
+                            >
+                              Load
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteScenario(s.id)}
+                              aria-label={`Delete ${s.name}`}
+                              className="p-1 text-[var(--color-text-muted)] hover:text-[var(--color-danger)] transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </LedgerCard>
       )}
 
       {/* TAB 3: Sensitivity Analysis */}
       {activeTab === 'sensitivity' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Single-Variable Shock Explorer
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-[#8992AA]">
-              Test what happens if one cost, price, or demand assumption shifts independently.
-            </p>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <LedgerCard className="lg:col-span-5 p-5 sm:p-6 space-y-4">
+            <div>
+              <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                Single-Variable Shock Explorer
+              </h2>
+              <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+                Test how one cost, price, or demand assumption shifts outcomes independently.
+              </p>
+            </div>
+
             <div className="space-y-3">
-              <label className="block space-y-1">
-                <span className="text-xs text-slate-500">Select Variable</span>
-                <select
+              <div className="space-y-1">
+                <label
+                  htmlFor="sens-variable"
+                  className="nexora-label block"
+                >
+                  Select Variable
+                </label>
+                <SelectField
+                  id="sens-variable"
+                  name="sensitivityVariable"
                   value={selectedSensVar}
                   onChange={(e) =>
                     setSelectedSensVar(e.target.value as keyof OperatingVariables)
                   }
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-xs text-slate-900 dark:text-white"
                 >
-                  <option value="unitRawMaterialCost">Raw Material Cost / {plan.unitLabel}</option>
+                  <option value="unitRawMaterialCost">
+                    Raw Material Cost / {plan.unitLabel}
+                  </option>
                   <option value="monthlySalesVolume">Monthly Sales Volume</option>
                   <option value="sellingPrice">Product Selling Price</option>
                   <option value="rentExpenses">Monthly Rent</option>
                   <option value="monthlyMarketingBudget">Marketing Spend</option>
-                </select>
-              </label>
+                </SelectField>
+              </div>
 
-              <label className="block space-y-1">
-                <span className="text-xs text-slate-500 font-mono-num">
-                  Shock Magnitude: {sensShockPct > 0 ? `+${sensShockPct}%` : `${sensShockPct}%`}
-                </span>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="sens-shock-range"
+                  className="nexora-label font-mono-num block"
+                >
+                  Shock Magnitude:{' '}
+                  <strong className="text-[var(--color-text-primary)]">
+                    {sensShockPct > 0 ? `+${sensShockPct}%` : `${sensShockPct}%`}
+                  </strong>
+                </label>
                 <input
+                  id="sens-shock-range"
                   type="range"
                   min={-40}
                   max={100}
@@ -925,7 +1141,7 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                   onChange={(e) => setSensShockPct(Number(e.target.value))}
                   className="nexora-slider"
                 />
-              </label>
+              </div>
 
               <div className="flex flex-wrap gap-1.5">
                 {[
@@ -942,7 +1158,7 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                       setSelectedSensVar(preset.v);
                       setSensShockPct(preset.pct);
                     }}
-                    className="px-2.5 py-1 rounded-md bg-slate-100 dark:bg-[#141A35] hover:bg-[#7957FF]/15 text-[11px] font-medium text-slate-700 dark:text-slate-300"
+                    className="min-h-[30px] px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] hover:border-[var(--color-border-interactive)] text-[11px] font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors cursor-pointer"
                   >
                     {preset.label}
                   </button>
@@ -958,95 +1174,108 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
               );
               const shockedProfitDiff = shockedFin.netProfit - simulatedFinancials.netProfit;
               return (
-                <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D] space-y-2 text-xs">
-                  <p className="font-semibold text-slate-900 dark:text-white">
-                    Direct Shock Preview ({sensShockPct > 0 ? `+${sensShockPct}%` : `${sensShockPct}%`})
-                  </p>
-                  <div className="grid grid-cols-2 gap-2 pt-0.5 font-mono-num">
+                <LedgerCard variant="inset" className="p-4 space-y-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--color-text-primary)]">
+                      Direct Shock Preview (
+                      {sensShockPct > 0 ? `+${sensShockPct}%` : `${sensShockPct}%`})
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 font-mono-num">
                     <div>
-                      <span className="text-[11px] text-slate-500">New Input Value</span>
-                      <p className="font-semibold text-slate-900 dark:text-white">
+                      <span className="text-[11px] text-[var(--color-text-muted)] font-sans">
+                        New Input Value
+                      </span>
+                      <p className="font-semibold text-[var(--color-text-primary)] mt-0.5">
                         {customSensitivityPreview[selectedSensVar].toFixed(1)}
                       </p>
                     </div>
                     <div>
-                      <span className="text-[11px] text-slate-500">Shocked Net Profit</span>
+                      <span className="text-[11px] text-[var(--color-text-muted)] font-sans">
+                        Shocked Net Profit
+                      </span>
                       <p
-                        className={`font-semibold ${
-                          shockedFin.netProfit >= 0 ? 'text-[#31C48D]' : 'text-[#FF657A]'
+                        className={`font-semibold mt-0.5 ${
+                          shockedFin.netProfit >= 0
+                            ? 'text-[var(--color-positive)]'
+                            : 'text-[var(--color-danger)]'
                         }`}
                       >
-                        {formatEGP(shockedFin.netProfit, true)} ({formatEGP(shockedProfitDiff, true)})
+                        {formatEGP(shockedFin.netProfit, true)} (
+                        {formatEGP(shockedProfitDiff, true)})
                       </p>
                     </div>
                   </div>
-                  <p className="text-[11px] font-mono-num text-slate-500 dark:text-[#8992AA]">
+                  <p className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
                     Shocked Break-Even:{' '}
                     {shockedFin.breakEvenUnits !== null
                       ? `${shockedFin.breakEvenUnits} ${plan.unitLabel}s/mo`
                       : 'Unviable Margin'}
                   </p>
-                  <button
-                    type="button"
+                  <Button
+                    variant="primary"
+                    size="sm"
                     onClick={() =>
                       onChangeVariable(
                         selectedSensVar,
                         Math.round(customSensitivityPreview[selectedSensVar] * 100) / 100
                       )
                     }
-                    className="px-3 py-1.5 rounded-lg bg-[#7957FF] hover:bg-[#6642F0] text-white text-xs font-semibold transition-colors"
                   >
                     Apply Shock to Active Simulation
-                  </button>
-                </div>
+                  </Button>
+                </LedgerCard>
               );
             })()}
-          </section>
+          </LedgerCard>
 
-          <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Ranked Influence & Tornado Sensitivity Chart
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-[#8992AA]">
-              Variables ordered from highest to lowest monthly net profit swing.
-            </p>
+          <LedgerCard className="lg:col-span-7 p-5 sm:p-6 space-y-4">
+            <div>
+              <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                Ranked Influence &amp; Tornado Sensitivity Chart
+              </h2>
+              <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+                Variables ordered from highest to lowest monthly net profit swing around baseline.
+              </p>
+            </div>
             <SensitivityTornadoChart
               rows={sensitivityRows}
               baseProfit={simulatedFinancials.netProfit}
             />
-          </section>
+          </LedgerCard>
         </div>
       )}
 
       {/* TAB 4: Monte Carlo Risk Simulation */}
       {activeTab === 'montecarlo' && (
-        <section className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-6">
+        <LedgerCard className="p-5 sm:p-6 space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              <h2 className="nexora-section-title text-[var(--color-text-primary)]">
                 Monte Carlo Uncertainty Simulation
               </h2>
-              <p className="text-xs text-slate-500 dark:text-[#8992AA]">
+              <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
                 Runs {monteCarloResult.trials} randomized triangular-distribution trials using
                 reproducible seed #{monteCarloConfig.seed + mcSeedBump}.
               </p>
             </div>
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="sm"
               onClick={() => setMcSeedBump((b) => b + 1)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#7957FF] hover:bg-[#6642F0] text-white text-xs font-semibold"
             >
               <Dices className="h-3.5 w-3.5" />
               <span>Re-run {monteCarloConfig.trials} Trials</span>
-            </button>
+            </Button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <label className="space-y-1 block">
-              <span className="text-xs text-slate-500">
+            <div className="space-y-1.5">
+              <label htmlFor="mc-demand-var" className="nexora-label font-mono-num block">
                 Demand Uncertainty (±{monteCarloConfig.demandVariancePct}%)
-              </span>
+              </label>
               <input
+                id="mc-demand-var"
                 type="range"
                 min={5}
                 max={50}
@@ -1059,12 +1288,13 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                 }
                 className="nexora-slider"
               />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-xs text-slate-500">
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="mc-raw-var" className="nexora-label font-mono-num block">
                 Raw Material Variance (±{monteCarloConfig.rawMaterialVariancePct}%)
-              </span>
+              </label>
               <input
+                id="mc-raw-var"
                 type="range"
                 min={5}
                 max={50}
@@ -1077,12 +1307,13 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                 }
                 className="nexora-slider"
               />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-xs text-slate-500">
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="mc-price-var" className="nexora-label font-mono-num block">
                 Selling Price Variance (±{monteCarloConfig.priceVariancePct}%)
-              </span>
+              </label>
               <input
+                id="mc-price-var"
                 type="range"
                 min={2}
                 max={30}
@@ -1095,12 +1326,13 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                 }
                 className="nexora-slider"
               />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-xs text-slate-500">
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="mc-opex-var" className="nexora-label font-mono-num block">
                 Operating Expense Variance (±{monteCarloConfig.operatingExpenseVariancePct}%)
-              </span>
+              </label>
               <input
+                id="mc-opex-var"
                 type="range"
                 min={2}
                 max={35}
@@ -1113,85 +1345,77 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                 }
                 className="nexora-slider"
               />
-            </label>
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D]">
-              <p className="text-[11px] text-slate-400">Median Monthly Profit</p>
-              <p className="mt-1 text-base font-bold font-mono-num text-[#35D8F2]">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <LedgerCard variant="inset" className="p-3.5 space-y-1">
+              <p className="nexora-label">Median Monthly Profit</p>
+              <p className="text-base font-bold nexora-metric text-[var(--color-analytical)] whitespace-nowrap">
                 {formatEGP(monteCarloResult.medianProfit, true)}
               </p>
-            </div>
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D]">
-              <p className="text-[11px] text-slate-400">10th Percentile (Downside)</p>
-              <p className="mt-1 text-base font-bold font-mono-num text-[#F6B94A]">
+            </LedgerCard>
+            <LedgerCard variant="inset" className="p-3.5 space-y-1">
+              <p className="nexora-label">10th Pct (Downside)</p>
+              <p className="text-base font-bold nexora-metric text-[var(--color-warning)] whitespace-nowrap">
                 {formatEGP(monteCarloResult.p10Profit, true)}
               </p>
-            </div>
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D]">
-              <p className="text-[11px] text-slate-400">90th Percentile (Upside)</p>
-              <p className="mt-1 text-base font-bold font-mono-num text-[#31C48D]">
+            </LedgerCard>
+            <LedgerCard variant="inset" className="p-3.5 space-y-1">
+              <p className="nexora-label">90th Pct (Upside)</p>
+              <p className="text-base font-bold nexora-metric text-[var(--color-positive)] whitespace-nowrap">
                 {formatEGP(monteCarloResult.p90Profit, true)}
               </p>
-            </div>
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D]">
-              <p className="text-[11px] text-slate-400">Prob. of Negative Result</p>
-              <p className="mt-1 text-base font-bold font-mono-num text-[#FF657A]">
+            </LedgerCard>
+            <LedgerCard variant="inset" className="p-3.5 space-y-1">
+              <p className="nexora-label">Negative Result Prob.</p>
+              <p className="text-base font-bold nexora-metric text-[var(--color-danger)] whitespace-nowrap">
                 {monteCarloResult.negativeOutcomeProbabilityPct}%
               </p>
-            </div>
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D]">
-              <p className="text-[11px] text-slate-400">12M Cash Balance Range</p>
-              <p className="mt-1 text-xs font-bold font-mono-num text-slate-900 dark:text-white">
+            </LedgerCard>
+            <LedgerCard variant="inset" className="p-3.5 space-y-1 col-span-2 sm:col-span-2 lg:col-span-1">
+              <p className="nexora-label">12M Cash Balance Range</p>
+              <p className="text-xs font-bold font-mono-num text-[var(--color-text-primary)]">
                 {formatEGP(monteCarloResult.minCashBalance12M)} –{' '}
                 {formatEGP(monteCarloResult.maxCashBalance12M)}
               </p>
-            </div>
+            </LedgerCard>
           </div>
 
           <MonteCarloHistogramChart result={monteCarloResult} />
 
-          <div className="rounded-lg border border-slate-200 dark:border-[#242B4D] bg-slate-50 dark:bg-[#141A35] p-3 flex items-start gap-2 text-xs text-slate-500 dark:text-[#8992AA]">
-            <Info className="h-4 w-4 text-[#7957FF] shrink-0 mt-0.5" />
+          <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface-secondary)] p-3 flex items-start gap-2.5 text-xs text-[var(--color-text-secondary)]">
+            <Info className="h-4 w-4 text-[var(--color-accent)] shrink-0 mt-0.5" />
             <span>
               Monte Carlo distributions illustrate statistical sensitivity across your chosen
               probability ranges—they are model-based stress outcomes, not guarantees of real-world
               results.
             </span>
           </div>
-        </section>
+        </LedgerCard>
       )}
 
       {/* TAB 5: Time-Based Business Simulation (1M - 24M) */}
       {activeTab === 'timeline' && (
-        <section className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-5">
+        <LedgerCard className="p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              <h2 className="nexora-section-title text-[var(--color-text-primary)]">
                 Time-Based Business Trajectory
               </h2>
-              <p className="text-xs text-slate-500 dark:text-[#8992AA]">
+              <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
                 Models compounded demand growth ({variables.demandGrowthRatePct}%/mo), inventory
                 capital needs, and step-hiring capacity thresholds.
               </p>
             </div>
-            <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D]">
-              {([1, 3, 6, 12, 24] as TimeHorizonMonths[]).map((h) => (
-                <button
-                  key={h}
-                  type="button"
-                  onClick={() => setHorizon(h)}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold font-mono-num ${
-                    horizon === h
-                      ? 'bg-[#7957FF] text-white'
-                      : 'text-slate-600 dark:text-[#8992AA]'
-                  }`}
-                >
-                  {h}M
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              ariaLabel="Time horizon months"
+              options={HORIZON_OPTIONS}
+              value={String(horizon) as '1' | '3' | '6' | '12' | '24'}
+              onChange={(val) => setHorizon(Number(val) as TimeHorizonMonths)}
+              variant="accent"
+              size="xs"
+            />
           </div>
 
           <TimeHorizonChart
@@ -1202,44 +1426,51 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
           <div className="overflow-x-auto pt-2">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-[#242B4D] text-slate-500 dark:text-[#8992AA]">
-                  <th className="py-2 pr-3">Month</th>
-                  <th className="py-2 px-3 text-right">Units Sold</th>
-                  <th className="py-2 px-3 text-right">Revenue</th>
-                  <th className="py-2 px-3 text-right">Expenses</th>
-                  <th className="py-2 px-3 text-right">Net Profit</th>
-                  <th className="py-2 px-3 text-right">Cash Balance</th>
-                  <th className="py-2 px-3 text-right">Inventory Val.</th>
-                  <th className="py-2 pl-3 text-right">Staffing</th>
+                <tr className="border-b border-[var(--color-border)] text-[var(--color-text-muted)]">
+                  <th className="py-2.5 pr-3 font-medium">Month</th>
+                  <th className="py-2.5 px-3 text-right font-medium">Units Sold</th>
+                  <th className="py-2.5 px-3 text-right font-medium">Revenue</th>
+                  <th className="py-2.5 px-3 text-right font-medium">Expenses</th>
+                  <th className="py-2.5 px-3 text-right font-medium">Net Profit</th>
+                  <th className="py-2.5 px-3 text-right font-medium">Cash Balance</th>
+                  <th className="py-2.5 px-3 text-right font-medium">Inventory Val.</th>
+                  <th className="py-2.5 pl-3 text-right font-medium">Staffing</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-[#242B4D]">
+              <tbody className="divide-y divide-[var(--color-border)]">
                 {simulatedFinancials.twentyFourMonthProjection
                   .slice(0, horizon)
                   .map((pt) => (
-                    <tr key={pt.month}>
-                      <td className="py-2 pr-3 font-mono-num font-semibold">{pt.label}</td>
+                    <tr
+                      key={pt.month}
+                      className="hover:bg-[var(--color-surface-hover)]/50 transition-colors"
+                    >
+                      <td className="py-2 pr-3 font-mono-num font-semibold text-[var(--color-text-primary)]">
+                        {pt.label}
+                      </td>
                       <td className="py-2 px-3 text-right font-mono-num">{pt.unitsSold}</td>
-                      <td className="py-2 px-3 text-right font-mono-num text-[#35D8F2]">
+                      <td className="py-2 px-3 text-right font-mono-num text-[var(--color-analytical)] whitespace-nowrap">
                         {formatEGP(pt.revenue)}
                       </td>
-                      <td className="py-2 px-3 text-right font-mono-num">
+                      <td className="py-2 px-3 text-right font-mono-num whitespace-nowrap">
                         {formatEGP(pt.expenses)}
                       </td>
                       <td
-                        className={`py-2 px-3 text-right font-mono-num font-semibold ${
-                          pt.monthlyNetProfit >= 0 ? 'text-[#31C48D]' : 'text-[#FF657A]'
+                        className={`py-2 px-3 text-right font-mono-num font-semibold whitespace-nowrap ${
+                          pt.monthlyNetProfit >= 0
+                            ? 'text-[var(--color-positive)]'
+                            : 'text-[var(--color-danger)]'
                         }`}
                       >
                         {formatEGP(pt.monthlyNetProfit, true)}
                       </td>
-                      <td className="py-2 px-3 text-right font-mono-num font-semibold">
+                      <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--color-text-primary)] whitespace-nowrap">
                         {formatEGP(pt.cashBalance)}
                       </td>
-                      <td className="py-2 px-3 text-right font-mono-num text-slate-500">
+                      <td className="py-2 px-3 text-right font-mono-num text-[var(--color-text-muted)] whitespace-nowrap">
                         {formatEGP(pt.inventoryValue)}
                       </td>
-                      <td className="py-2 pl-3 text-right font-mono-num">
+                      <td className="py-2 pl-3 text-right font-mono-num whitespace-nowrap">
                         {pt.recommendedEmployees} staff
                       </td>
                     </tr>
@@ -1247,9 +1478,8 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
               </tbody>
             </table>
           </div>
-        </section>
+        </LedgerCard>
       )}
     </div>
   );
 };
-

@@ -5,14 +5,11 @@ import {
   Bot,
   FileBarChart2,
   GitCompare,
-  Wallet,
-  Briefcase,
-  TrendingUp,
-  Target,
-  ShieldAlert,
   ArrowUpRight,
   ArrowDownRight,
+  ShieldAlert,
   Clock,
+  Activity,
 } from 'lucide-react';
 import type {
   ActivityLogItem,
@@ -22,7 +19,13 @@ import type {
   RiskItem,
 } from '../../types/nexora';
 import { formatEGP, formatPercent } from '../../engine/financialEngine';
-import { MetricTooltip } from '../common/UiPrimitives';
+import {
+  Button,
+  EmptyState,
+  LedgerCard,
+  MetricTooltip,
+  StatusBadge,
+} from '../common/UiPrimitives';
 import {
   BusinessRadarChart,
   CapitalDonutChart,
@@ -40,7 +43,9 @@ interface DashboardViewProps {
   riskItems: RiskItem[];
   activityLog: ActivityLogItem[];
   onNavigate: (section: NavSection) => void;
-  onJumpToSimulatorTab: (tab: 'controls' | 'scenarios' | 'sensitivity' | 'montecarlo' | 'timeline') => void;
+  onJumpToSimulatorTab: (
+    tab: 'controls' | 'scenarios' | 'sensitivity' | 'montecarlo' | 'timeline'
+  ) => void;
   onRunNovaStressDemo: () => void;
 }
 
@@ -72,329 +77,389 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     netProfit: s.financials.netProfit,
   }));
 
+  const riskTone =
+    simulatedFinancials.overallRiskScore >= 70
+      ? 'danger'
+      : simulatedFinancials.overallRiskScore >= 48
+        ? 'warning'
+        : 'positive';
+
   return (
-    <div className="space-y-7">
-      {/* Executive Welcome Header */}
-      <section className="rounded-2xl border border-slate-200 dark:border-[#242B4D] bg-gradient-to-br from-white via-slate-50 to-indigo-50/60 dark:from-[#10152B] dark:via-[#141A35] dark:to-[#1B1D45] p-6 sm:p-7 shadow-sm">
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-6">
-          <div className="space-y-2 max-w-2xl">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-[#B6A6FF]">
-              <span>Executive Command Center</span>
-              <span aria-hidden="true">·</span>
-              <span>{activePlan.name}</span>
-              {activePlan.isHypotheticalDemo && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-[#7957FF] dark:text-[#35D8F2] font-medium">
-                    Hypothetical Demo Model (EGP 50,000)
-                  </span>
-                </>
-              )}
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-[#F7F8FC]">
-              Good evening. Let&apos;s build something intelligent.
-            </h1>
-            <p className="text-sm sm:text-base text-slate-600 dark:text-[#8992AA]">
-              Your business decisions, modeled before reality.
-            </p>
-          </div>
-
-          {/* 5 Quick Action Buttons */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => onNavigate('builder')}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-gradient-to-r from-[#7957FF] to-[#35D8F2] hover:opacity-95 text-white text-xs font-semibold transition-all shadow-sm whitespace-nowrap shrink-0"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Create New Business</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('simulator')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-slate-900 dark:bg-[#1B1D45] hover:bg-slate-800 dark:hover:bg-[#23265A] border border-slate-700/60 dark:border-[#2E356B] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-            >
-              <Cpu className="h-3.5 w-3.5 text-[#35D8F2]" />
-              <span>Launch Simulation</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('advisor')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-white dark:bg-[#141A35] hover:bg-slate-50 dark:hover:bg-[#1B2246] border border-slate-300 dark:border-[#242B4D] text-slate-800 dark:text-[#F7F8FC] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-            >
-              <Bot className="h-3.5 w-3.5 text-[#7957FF]" />
-              <span>Analyze My Business</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('reports')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-white dark:bg-[#141A35] hover:bg-slate-50 dark:hover:bg-[#1B2246] border border-slate-300 dark:border-[#242B4D] text-slate-800 dark:text-[#F7F8FC] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-            >
-              <FileBarChart2 className="h-3.5 w-3.5 text-[#31C48D]" />
-              <span>Generate Financial Report</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onJumpToSimulatorTab('scenarios')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-white dark:bg-[#141A35] hover:bg-slate-50 dark:hover:bg-[#1B2246] border border-slate-300 dark:border-[#242B4D] text-slate-800 dark:text-[#F7F8FC] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-            >
-              <GitCompare className="h-3.5 w-3.5 text-[#B6A6FF]" />
-              <span>Compare Scenarios</span>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* 6 Main KPI Cards */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {/* KPI 1 */}
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-[#8992AA]">
-              <Wallet className="h-4 w-4 text-[#7957FF]" />
-              <span>Total Investable Capital</span>
+    <div className="space-y-6">
+      {/* Executive Editorial Command Header */}
+      <header className="pb-5 border-b border-[var(--color-border)] flex flex-col xl:flex-row xl:items-end justify-between gap-5">
+        <div className="space-y-2 max-w-2xl">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
+            <span className="font-medium text-[var(--color-text-secondary)]">
+              Executive Command Center
             </span>
-            <MetricTooltip text="Combined starting capital committed across your active portfolio models. Active venture buffer reflects unallocated startup capital." />
-          </div>
-          <p className="text-2xl font-bold font-mono-num text-slate-900 dark:text-[#F7F8FC]">
-            {formatEGP(totalInvestableCapital)}
-          </p>
-          <p className="text-xs text-slate-500 dark:text-[#8992AA] font-mono-num">
-            Active venture: {formatEGP(activePlan.availableCapital)} · Buffer:{' '}
-            <span className={simulatedFinancials.isOverBudget ? 'text-[#FF657A]' : 'text-[#31C48D]'}>
-              {formatEGP(simulatedFinancials.remainingCapital)}
+            <span aria-hidden="true">/</span>
+            <span className="font-semibold text-[var(--color-text-primary)]">
+              {activePlan.name}
             </span>
-          </p>
-        </div>
-
-        {/* KPI 2 */}
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-[#8992AA]">
-              <Briefcase className="h-4 w-4 text-[#35D8F2]" />
-              <span>Active Business Models</span>
-            </span>
-            <MetricTooltip text="Total saved venture blueprints in your NEXORA workspace, including saved comparison scenarios." />
-          </div>
-          <p className="text-2xl font-bold font-mono-num text-slate-900 dark:text-[#F7F8FC]">
-            {plans.length}
-          </p>
-          <p className="text-xs text-slate-500 dark:text-[#8992AA]">
-            {activePlan.savedScenarios.length} scenarios in {activePlan.name}
-          </p>
-        </div>
-
-        {/* KPI 3 */}
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-[#8992AA]">
-              <TrendingUp className="h-4 w-4 text-[#35D8F2]" />
-              <span>Projected Monthly Revenue</span>
-            </span>
-            <MetricTooltip text="Effective Selling Price multiplied by effective monthly units sold (capped by production capacity)." />
-          </div>
-          <p className="text-2xl font-bold font-mono-num text-[#0284C7] dark:text-[#35D8F2]">
-            {formatEGP(simulatedFinancials.monthlyRevenue)}
-          </p>
-          <p className="inline-flex items-center gap-1 text-xs font-mono-num text-slate-500 dark:text-[#8992AA]">
-            {revDiff >= 0 ? (
-              <ArrowUpRight className="h-3.5 w-3.5 text-[#31C48D]" />
-            ) : (
-              <ArrowDownRight className="h-3.5 w-3.5 text-[#FF657A]" />
+            {activePlan.isHypotheticalDemo && (
+              <StatusBadge tone="analytical">Hypothetical Demo · EGP 50,000</StatusBadge>
             )}
-            <span>
-              {revDiff === 0 ? 'Matches baseline' : `${formatEGP(revDiff, true)} vs prior scenario`}
-            </span>
+          </div>
+          <h1 className="nexora-display text-[var(--color-text-primary)]">
+            Good evening. Let&apos;s build something intelligent.
+          </h1>
+          <p className="text-sm text-[var(--color-text-secondary)]">
+            Your business decisions, modeled before reality.
           </p>
         </div>
 
-        {/* KPI 4 */}
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-[#8992AA]">
-              <TrendingUp className="h-4 w-4 text-[#31C48D]" />
-              <span>Projected Net Profit</span>
-            </span>
-            <MetricTooltip text="Monthly revenue minus variable COGS, fixed operating costs, and applicable taxes under the active simulation." />
-          </div>
-          <p
-            className={`text-2xl font-bold font-mono-num ${
-              simulatedFinancials.netProfit >= 0 ? 'text-[#31C48D]' : 'text-[#FF657A]'
-            }`}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="primary" size="md" onClick={() => onNavigate('builder')}>
+            <Plus className="h-3.5 w-3.5" />
+            <span>Create New Business</span>
+          </Button>
+          <Button variant="secondary" size="md" onClick={() => onNavigate('simulator')}>
+            <Cpu className="h-3.5 w-3.5 text-[var(--color-analytical)]" />
+            <span>Launch Simulation</span>
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => onNavigate('advisor')}>
+            <Bot className="h-3.5 w-3.5 text-[var(--color-accent)]" />
+            <span>Analyze My Business</span>
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => onNavigate('reports')}>
+            <FileBarChart2 className="h-3.5 w-3.5 text-[var(--color-positive)]" />
+            <span>Financial Report</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => onJumpToSimulatorTab('scenarios')}
           >
-            {formatEGP(simulatedFinancials.netProfit, true)}
-          </p>
-          <p className="inline-flex items-center gap-1 text-xs font-mono-num text-slate-500 dark:text-[#8992AA]">
-            <span>Margin: {formatPercent(simulatedFinancials.profitMarginPct)}</span>
-            <span aria-hidden="true">·</span>
-            <span>{formatEGP(profitDiff, true)} vs saved</span>
-          </p>
+            <GitCompare className="h-3.5 w-3.5" />
+            <span>Compare Scenarios</span>
+          </Button>
         </div>
+      </header>
 
-        {/* KPI 5 */}
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-[#8992AA]">
-              <Target className="h-4 w-4 text-[#B6A6FF]" />
-              <span>Break-Even Progress</span>
-            </span>
-            <MetricTooltip text="Percentage of monthly break-even sales threshold achieved by current modeled volume." />
-          </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <p className="text-2xl font-bold font-mono-num text-slate-900 dark:text-[#F7F8FC]">
-              {simulatedFinancials.breakEvenProgressPct.toFixed(0)}%
-            </p>
-            <span className="text-xs font-mono-num text-slate-500 dark:text-[#8992AA]">
-              {simulatedFinancials.breakEvenUnits !== null
-                ? `${simulatedFinancials.effectiveSalesVolume} / ${simulatedFinancials.breakEvenUnits} ${activePlan.unitLabel}s`
-                : 'Unviable margin'}
-            </span>
-          </div>
-          <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-[#1B2246] overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-[#7957FF] to-[#31C48D] transition-all duration-300"
-              style={{ width: `${simulatedFinancials.breakEvenProgressPct}%` }}
-            />
-          </div>
-        </div>
+      {/* Tier-1 Asymmetric Financial Ledger Summary */}
+      <section className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+        {/* Primary Operating Ledger */}
+        <LedgerCard variant="elevated" className="xl:col-span-7 p-5 sm:p-6 flex flex-col justify-between gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+            {/* Revenue */}
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="nexora-label">Projected Monthly Revenue</span>
+                <MetricTooltip text="Effective Selling Price multiplied by effective monthly units sold (capped by production capacity)." />
+              </div>
+              <p className="text-2xl sm:text-[1.75rem] font-bold nexora-metric text-[var(--color-analytical)] whitespace-nowrap">
+                {formatEGP(simulatedFinancials.monthlyRevenue)}
+              </p>
+              <div className="flex items-center gap-1.5 text-xs font-mono-num text-[var(--color-text-secondary)]">
+                {revDiff >= 0 ? (
+                  <ArrowUpRight className="h-3.5 w-3.5 text-[var(--color-positive)] shrink-0" />
+                ) : (
+                  <ArrowDownRight className="h-3.5 w-3.5 text-[var(--color-danger)] shrink-0" />
+                )}
+                <span>
+                  {revDiff === 0
+                    ? 'Matches baseline'
+                    : `${formatEGP(revDiff, true)} vs prior scenario`}
+                </span>
+              </div>
+            </div>
 
-        {/* KPI 6 */}
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-[#8992AA]">
-              <ShieldAlert className="h-4 w-4 text-[#F6B94A]" />
-              <span>Overall Risk Indicator</span>
-            </span>
-            <MetricTooltip text="Composite deterministic score (0–100, lower is safer) combining margin depth, capital buffer, capacity stress, and supplier exposure." />
+            {/* Net Profit */}
+            <div className="space-y-1.5 min-w-0 sm:border-l sm:border-[var(--color-border)] sm:pl-6">
+              <div className="flex items-center justify-between gap-2">
+                <span className="nexora-label">Projected Net Profit</span>
+                <MetricTooltip text="Monthly revenue minus variable COGS, fixed operating costs, and applicable taxes under the active simulation." />
+              </div>
+              <p
+                className={`text-2xl sm:text-[1.75rem] font-bold nexora-metric whitespace-nowrap ${
+                  simulatedFinancials.netProfit >= 0
+                    ? 'text-[var(--color-positive)]'
+                    : 'text-[var(--color-danger)]'
+                }`}
+              >
+                {formatEGP(simulatedFinancials.netProfit, true)}
+              </p>
+              <p className="text-xs font-mono-num text-[var(--color-text-secondary)]">
+                Margin {formatPercent(simulatedFinancials.profitMarginPct)} ·{' '}
+                {formatEGP(profitDiff, true)} vs saved
+              </p>
+            </div>
           </div>
-          <div className="flex items-baseline gap-2.5">
-            <p
-              className={`text-2xl font-bold font-mono-num ${
-                simulatedFinancials.overallRiskScore >= 70
-                  ? 'text-[#FF657A]'
-                  : simulatedFinancials.overallRiskScore >= 48
-                    ? 'text-[#F6B94A]'
-                    : 'text-[#31C48D]'
-              }`}
-            >
-              {simulatedFinancials.overallRiskScore}/100
-            </p>
-            <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-              {simulatedFinancials.riskLevel} Risk
-            </span>
+
+          {/* Secondary Hairline Ledger Row */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 pt-4 border-t border-[var(--color-border)]">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="nexora-label">Break-Even Progress</span>
+                <MetricTooltip text="Percentage of monthly break-even sales threshold achieved by current modeled volume." />
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-lg font-bold nexora-metric text-[var(--color-text-primary)]">
+                  {simulatedFinancials.breakEvenProgressPct.toFixed(0)}%
+                </span>
+                <span className="text-xs font-mono-num text-[var(--color-text-secondary)] whitespace-nowrap">
+                  {simulatedFinancials.breakEvenUnits !== null
+                    ? `${simulatedFinancials.effectiveSalesVolume} / ${simulatedFinancials.breakEvenUnits} ${activePlan.unitLabel}s`
+                    : 'Unviable margin'}
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[var(--color-surface-secondary)] overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${simulatedFinancials.breakEvenProgressPct}%`,
+                    backgroundColor:
+                      simulatedFinancials.breakEvenProgressPct >= 100
+                        ? 'var(--color-positive)'
+                        : 'var(--color-accent)',
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5 sm:border-l sm:border-[var(--color-border)] sm:pl-6">
+              <div className="flex items-center justify-between gap-2">
+                <span className="nexora-label">Total Investable Capital</span>
+                <MetricTooltip text="Combined starting capital committed across your active portfolio models. Active venture buffer reflects unallocated startup capital." />
+              </div>
+              <p className="text-lg font-bold nexora-metric text-[var(--color-text-primary)] whitespace-nowrap">
+                {formatEGP(totalInvestableCapital)}
+              </p>
+              <p className="text-xs font-mono-num text-[var(--color-text-secondary)]">
+                Active {formatEGP(activePlan.availableCapital)} · Buffer{' '}
+                <span
+                  className={
+                    simulatedFinancials.isOverBudget
+                      ? 'text-[var(--color-danger)] font-semibold'
+                      : 'text-[var(--color-positive)] font-semibold'
+                  }
+                >
+                  {formatEGP(simulatedFinancials.remainingCapital)}
+                </span>
+              </p>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={onRunNovaStressDemo}
-            className="text-xs font-medium text-[#7957FF] dark:text-[#35D8F2] hover:underline"
-          >
-            Test +20% raw material shock →
-          </button>
-        </div>
+        </LedgerCard>
+
+        {/* Portfolio & Risk Posture Rail */}
+        <LedgerCard className="xl:col-span-5 p-5 sm:p-6 flex flex-col justify-between gap-4">
+          <div className="grid grid-cols-2 gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-1">
+                <span className="nexora-label">Active Models</span>
+                <MetricTooltip text="Total saved venture blueprints in your NEXORA workspace, including saved comparison scenarios." />
+              </div>
+              <p className="text-xl font-bold nexora-metric text-[var(--color-text-primary)]">
+                {plans.length}
+              </p>
+              <p className="text-[11px] text-[var(--color-text-muted)] truncate">
+                {activePlan.savedScenarios.length} scenarios saved
+              </p>
+            </div>
+
+            <div className="space-y-1 border-l border-[var(--color-border)] pl-4">
+              <div className="flex items-center justify-between gap-1">
+                <span className="nexora-label">Risk Score</span>
+                <MetricTooltip text="Composite deterministic score (0–100, lower is safer) combining margin depth, capital buffer, capacity stress, and supplier exposure." />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`text-xl font-bold nexora-metric ${
+                    riskTone === 'danger'
+                      ? 'text-[var(--color-danger)]'
+                      : riskTone === 'warning'
+                        ? 'text-[var(--color-warning)]'
+                        : 'text-[var(--color-positive)]'
+                  }`}
+                >
+                  {simulatedFinancials.overallRiskScore}
+                  <span className="text-xs font-normal text-[var(--color-text-muted)]">/100</span>
+                </span>
+                <StatusBadge tone={riskTone}>{simulatedFinancials.riskLevel} Risk</StatusBadge>
+              </div>
+              <p className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+                Cap. Util {simulatedFinancials.capacityUtilizationPct.toFixed(0)}%
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 pt-3 border-t border-[var(--color-border)] text-xs">
+            <div>
+              <span className="text-[11px] text-[var(--color-text-muted)]">Monthly Cash</span>
+              <p className="font-mono-num font-semibold text-[var(--color-text-primary)] whitespace-nowrap">
+                {formatEGP(simulatedFinancials.monthlyCashFlow, true)}
+              </p>
+            </div>
+            <div>
+              <span className="text-[11px] text-[var(--color-text-muted)]">Gross Margin</span>
+              <p className="font-mono-num font-semibold text-[var(--color-text-primary)]">
+                {formatPercent(simulatedFinancials.grossMarginPct)}
+              </p>
+            </div>
+            <div>
+              <span className="text-[11px] text-[var(--color-text-muted)]">Annual ROI</span>
+              <p className="font-mono-num font-semibold text-[var(--color-text-primary)]">
+                {formatPercent(simulatedFinancials.roiAnnualPct)}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldAlert className="h-4 w-4 text-[var(--color-warning)] shrink-0" />
+              <span className="text-xs text-[var(--color-text-secondary)]">
+                Supply-chain resilience check
+              </span>
+            </div>
+            <Button variant="secondary" size="sm" onClick={onRunNovaStressDemo}>
+              Test +20% raw shock →
+            </Button>
+          </div>
+        </LedgerCard>
       </section>
 
-      {/* 6 Live Dashboard Visualizations */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-[#F7F8FC]">
-            1. Revenue vs. Expenses (12-Month Model)
-          </h2>
+      {/* Tier-2 Asymmetric Time-Series Charts (7 / 5) */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <LedgerCard className="lg:col-span-7 p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                1. Revenue vs. Expenses (12-Month Model)
+              </h2>
+              <p className="text-xs text-[var(--color-text-muted)]">
+                Projected monthly cash inflows versus total operating outlays
+              </p>
+            </div>
+            <StatusBadge tone="neutral">12M Horizon</StatusBadge>
+          </div>
           <RevenueVsExpensesChart projection={simulatedFinancials.twelveMonthProjection} />
-        </div>
+        </LedgerCard>
 
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-[#F7F8FC]">
-            2. Monthly Profit Trend
-          </h2>
+        <LedgerCard className="lg:col-span-5 p-5 sm:p-6 space-y-4">
+          <div>
+            <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+              2. Monthly Profit Trend
+            </h2>
+            <p className="text-xs text-[var(--color-text-muted)]">
+              Compounded net profit curve across active demand assumptions
+            </p>
+          </div>
           <MonthlyProfitTrendChart projection={simulatedFinancials.twelveMonthProjection} />
-        </div>
+        </LedgerCard>
+      </section>
 
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-[#F7F8FC]">
-            3. Capital Allocation Donut
-          </h2>
+      {/* Tier-3 Capital & Scenario Ledger (5 / 7) */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <LedgerCard className="lg:col-span-5 p-5 sm:p-6 space-y-4">
+          <div>
+            <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+              3. Capital Allocation Donut
+            </h2>
+            <p className="text-xs text-[var(--color-text-muted)]">
+              Deployment across assets, inventory, operations, and buffer
+            </p>
+          </div>
           <CapitalDonutChart
             allocation={activePlan.capitalAllocation}
             availableCapital={activePlan.availableCapital}
           />
-        </div>
+        </LedgerCard>
 
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-[#F7F8FC]">
-            4. Business Performance Radar
-          </h2>
+        <LedgerCard className="lg:col-span-7 p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                6. Scenario Comparison Overview
+              </h2>
+              <p className="text-xs text-[var(--color-text-muted)]">
+                Side-by-side revenue, cost, and net profit across saved regimes
+              </p>
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => onJumpToSimulatorTab('scenarios')}
+            >
+              Compare All Scenarios →
+            </Button>
+          </div>
+          <ScenarioComparisonChart scenarios={scenarioBars} />
+        </LedgerCard>
+      </section>
+
+      {/* Tier-4 Diagnostics, Risk Profile & Activity Audit (4 / 4 / 4) */}
+      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-5">
+        <LedgerCard className="xl:col-span-4 p-5 sm:p-6 space-y-4">
+          <div>
+            <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+              4. Business Performance Radar
+            </h2>
+            <p className="text-xs text-[var(--color-text-muted)]">
+              Balanced efficiency scorecard out of 100
+            </p>
+          </div>
           <BusinessRadarChart
             financials={simulatedFinancials}
             planCapital={activePlan.availableCapital}
             reserve={activePlan.capitalAllocation.emergencyReserve}
           />
-        </div>
+        </LedgerCard>
 
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-[#F7F8FC]">
-              5. Risk Distribution Across Categories
+        <LedgerCard className="xl:col-span-4 p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+              5. Risk Distribution
             </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('risk')}
-              className="text-xs font-medium text-[#7957FF] dark:text-[#35D8F2] hover:underline"
-            >
+            <Button variant="ghost" size="sm" onClick={() => onNavigate('risk')}>
               Open Risk Center →
-            </button>
+            </Button>
           </div>
           <RiskDistributionChart risks={riskItems} />
-        </div>
+        </LedgerCard>
 
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-[#F7F8FC]">
-              6. Scenario Comparison Overview
+        <LedgerCard className="md:col-span-2 xl:col-span-4 p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="nexora-section-title text-[var(--color-text-primary)] inline-flex items-center gap-2">
+              <Clock className="h-4 w-4 text-[var(--color-accent)]" />
+              <span>Recent Activity</span>
             </h2>
-            <button
-              type="button"
-              onClick={() => onJumpToSimulatorTab('scenarios')}
-              className="text-xs font-medium text-[#7957FF] dark:text-[#35D8F2] hover:underline"
-            >
-              Compare All Scenarios →
-            </button>
+            <span className="text-[11px] text-[var(--color-text-muted)]">Audit trail</span>
           </div>
-          <ScenarioComparisonChart scenarios={scenarioBars} />
-        </div>
-      </section>
 
-      {/* Recent Activity */}
-      <section className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-[#F7F8FC] inline-flex items-center gap-2">
-            <Clock className="h-4 w-4 text-[#B6A6FF]" />
-            <span>Recent Activity</span>
-          </h2>
-          <span className="text-xs text-slate-500 dark:text-[#8992AA]">
-            Simulations, plans & risk reviews
-          </span>
-        </div>
-        <div className="divide-y divide-slate-100 dark:divide-[#242B4D]">
-          {activityLog.slice(0, 6).map((item) => (
-            <div
-              key={item.id}
-              className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs"
-            >
-              <div>
-                <p className="font-semibold text-slate-900 dark:text-white">{item.title}</p>
-                <p className="text-slate-500 dark:text-[#8992AA]">{item.detail}</p>
-              </div>
-              <span className="font-mono-num text-[11px] text-slate-400 shrink-0">
-                {new Date(item.timestamp).toLocaleTimeString([], {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}
-              </span>
+          {activityLog.length === 0 ? (
+            <EmptyState
+              title="No activity logged"
+              description="Simulation runs, stress tests, and saved scenarios appear here."
+              icon={<Activity className="h-4 w-4" />}
+            />
+          ) : (
+            <div className="divide-y divide-[var(--color-border)]">
+              {activityLog.slice(0, 6).map((item) => (
+                <div
+                  key={item.id}
+                  className="py-2.5 first:pt-0 last:pb-0 flex items-start justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-semibold text-[var(--color-text-primary)] truncate">
+                      {item.title}
+                    </p>
+                    <p className="text-[var(--color-text-secondary)] leading-snug line-clamp-2">
+                      {item.detail}
+                    </p>
+                  </div>
+                  <span className="font-mono-num text-[11px] text-[var(--color-text-muted)] whitespace-nowrap shrink-0 pt-0.5">
+                    {new Date(item.timestamp).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          )}
+        </LedgerCard>
       </section>
     </div>
   );
 };
-

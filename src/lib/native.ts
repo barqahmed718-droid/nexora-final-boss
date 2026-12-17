@@ -61,17 +61,25 @@ export async function saveReportFile(blob: Blob, filename: string): Promise<void
   });
 }
 
+/** Sync native status bar color and icon contrast with active dark/light theme. */
+export async function syncNativeTheme(theme: 'dark' | 'light'): Promise<void> {
+  if (!isNative()) return;
+  try {
+    const { StatusBar, Style } = await import('@capacitor/status-bar');
+    await StatusBar.setStyle({ style: theme === 'dark' ? Style.Dark : Style.Light });
+    await StatusBar.setBackgroundColor({
+      color: theme === 'dark' ? '#090B10' : '#F6F7F9',
+    });
+  } catch {
+    // status bar styling is cosmetic
+  }
+}
+
 /** Status bar, splash screen and hardware back button. Does nothing on the web. */
 export async function initNativeShell(): Promise<void> {
   if (!isNative()) return;
 
-  try {
-    const { StatusBar, Style } = await import('@capacitor/status-bar');
-    await StatusBar.setStyle({ style: Style.Dark });
-    await StatusBar.setBackgroundColor({ color: '#0B1024' });
-  } catch {
-    // status bar styling is cosmetic
-  }
+  await syncNativeTheme('dark');
 
   try {
     const { SplashScreen } = await import('@capacitor/splash-screen');

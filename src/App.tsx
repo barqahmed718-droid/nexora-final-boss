@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig, motion } from 'motion/react';
 import type {
   ActivityLogItem,
@@ -35,21 +35,58 @@ import {
 } from './data/demoData';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
-import { ToastContainer, type ToastMessage } from './components/common/UiPrimitives';
-import { DashboardView } from './components/views/DashboardView';
-import { DiscoverView } from './components/views/DiscoverView';
-import { BusinessPlansView } from './components/views/BusinessPlansView';
-import { BusinessBuilderView } from './components/views/BusinessBuilderView';
-import { FinancialIntelligenceView } from './components/views/FinancialIntelligenceView';
-import { SimulatorView, type SimulatorTab } from './components/views/SimulatorView';
-import { MarketSimulatorView } from './components/views/MarketSimulatorView';
-import { RiskAnalysisView } from './components/views/RiskAnalysisView';
-import { AdvisorView } from './components/views/AdvisorView';
-import { ReportsInsightsView } from './components/views/ReportsInsightsView';
-import { GrowthHubView } from './components/views/GrowthHubView';
-import { SettingsView } from './components/views/SettingsView';
-import { setAndroidBackHandler } from './lib/native';
-import { postAdvisor } from './lib/aiApi';
+import { MobileBottomNav } from './components/layout/MobileBottomNav';
+import {
+  ToastContainer,
+  ViewLoadingSkeleton,
+  type ToastMessage,
+} from './components/common/UiPrimitives';
+import type { SimulatorTab } from './components/views/SimulatorView';
+import { setAndroidBackHandler, syncNativeTheme } from './lib/native';
+
+const DashboardView = lazy(() =>
+  import('./components/views/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const DiscoverView = lazy(() =>
+  import('./components/views/DiscoverView').then((m) => ({ default: m.DiscoverView }))
+);
+const BusinessPlansView = lazy(() =>
+  import('./components/views/BusinessPlansView').then((m) => ({ default: m.BusinessPlansView }))
+);
+const BusinessBuilderView = lazy(() =>
+  import('./components/views/BusinessBuilderView').then((m) => ({ default: m.BusinessBuilderView }))
+);
+const FinancialIntelligenceView = lazy(() =>
+  import('./components/views/FinancialIntelligenceView').then((m) => ({
+    default: m.FinancialIntelligenceView,
+  }))
+);
+const SimulatorView = lazy(() =>
+  import('./components/views/SimulatorView').then((m) => ({ default: m.SimulatorView }))
+);
+const MarketSimulatorView = lazy(() =>
+  import('./components/views/MarketSimulatorView').then((m) => ({ default: m.MarketSimulatorView }))
+);
+const RiskAnalysisView = lazy(() =>
+  import('./components/views/RiskAnalysisView').then((m) => ({ default: m.RiskAnalysisView }))
+);
+const AdvisorView = lazy(() =>
+  import('./components/views/AdvisorView').then((m) => ({ default: m.AdvisorView }))
+);
+const ReportsInsightsView = lazy(() =>
+  import('./components/views/ReportsInsightsView').then((m) => ({ default: m.ReportsInsightsView }))
+);
+const GrowthHubView = lazy(() =>
+  import('./components/views/GrowthHubView').then((m) => ({ default: m.GrowthHubView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/views/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+import {
+  buildCompactAdvisorPayload,
+  isRequestCancelledError,
+  postAdvisor,
+} from './lib/aiApi';
 
 const STORAGE_KEYS = {
   plans: 'nexora_v2_plans',
@@ -67,6 +104,7 @@ function isValidV2Plan(candidate: unknown): candidate is BusinessPlan {
     typeof p.id === 'string' &&
     typeof p.name === 'string' &&
     p.operationsMeta != null &&
+    p.capitalAllocation != null &&
     p.baselineVariables != null &&
     typeof p.baselineVariables.laborExpenses === 'number'
   );
@@ -92,7 +130,10 @@ function loadInitialSettings(): FounderSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.settings);
     if (raw) {
-      return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { ...DEFAULT_SETTINGS, ...(parsed as Partial<FounderSettings>) };
+      }
     }
   } catch {
     // fallback
@@ -236,7 +277,9 @@ export default function App() {
   const [simVariables, setSimVariables] = useState<OperatingVariables>(
     () => ({ ...activePlan.baselineVariables })
   );
-  const [undoStack, setUndoStack] = useState<OperatingVariables[]>([]);
+  const [undoStack, setUndoStack] = useState<
+    Array<{ variables: OperatingVariables; mode: ScenarioMode }>
+  >([]);
   const [scenarioMode, setScenarioMode] = useState<ScenarioMode>('baseline');
   const [simulatorTab, setSimulatorTab] = useState<SimulatorTab>('controls');
   const [monteCarloConfig, setMonteCarloConfig] = useState<MonteCarloConfig>(
@@ -257,6 +300,11 @@ export default function App() {
   // AI Advisor, Activity Log, Saved Reports, Toasts
   const [advisorMessages, setAdvisorMessages] = useState<AdvisorMessage[]>([]);
   const [advisorLoading, setAdvisorLoading] = useState(false);
+  const advisorMessagesRef = useRef<AdvisorMessage[]>(advisorMessages);
+  advisorMessagesRef.current = advisorMessages;
+  const advisorAbortRef = useRef<AbortController | null>(null);
+  const advisorInFlightRef = useRef(false);
+  const advisorSeqRef = useRef(0);
   const [activityLog, setActivityLog] = useState<ActivityLogItem[]>(loadInitialActivity);
   const [savedReports, setSavedReports] = useState<SavedReport[]>(loadInitialReports);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -286,7 +334,7 @@ export default function App() {
     []
   );
 
-  // Sync dark/light class on <html>
+  // Sync dark/light class, browser theme-color, and native status bar
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -294,6 +342,11 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'dark' ? '#090B10' : '#F6F7F9');
+    }
+    void syncNativeTheme(theme);
     try {
       localStorage.setItem(STORAGE_KEYS.theme, theme);
     } catch {
@@ -301,14 +354,23 @@ export default function App() {
     }
   }, [theme]);
 
+  const cancelAdvisorRequest = useCallback(() => {
+    advisorSeqRef.current += 1;
+    advisorAbortRef.current?.abort();
+    advisorAbortRef.current = null;
+    advisorInFlightRef.current = false;
+    setAdvisorLoading(false);
+  }, []);
+
   // Reset simulation & chat when switching active plan
   useEffect(() => {
+    cancelAdvisorRequest();
     setSimVariables({ ...activePlan.baselineVariables });
     setUndoStack([]);
     setScenarioMode('baseline');
     setRiskOverrides({});
     setAdvisorMessages([]);
-  }, [activePlan.id]);
+  }, [activePlan.id, cancelAdvisorRequest]);
 
   // Persist workspace data
   useEffect(() => {
@@ -457,12 +519,15 @@ export default function App() {
   };
 
   // Digital Twin Simulator handlers
-  const pushUndoState = (snapshot: OperatingVariables) => {
-    setUndoStack((prev) => [...prev.slice(-14), snapshot]);
+  const pushUndoState = (
+    snapshot: OperatingVariables,
+    mode: ScenarioMode = scenarioMode
+  ) => {
+    setUndoStack((prev) => [...prev.slice(-14), { variables: snapshot, mode }]);
   };
 
   const handleChangeSimVariable = (key: keyof OperatingVariables, value: number) => {
-    pushUndoState(simVariables);
+    pushUndoState(simVariables, scenarioMode);
     setScenarioMode('custom');
     setSimVariables((prev) => ({
       ...prev,
@@ -473,12 +538,11 @@ export default function App() {
   };
 
   const handleUndoSim = () => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setSimVariables(last);
-      return prev.slice(0, -1);
-    });
+    if (undoStack.length === 0) return;
+    const last = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setSimVariables(last.variables);
+    setScenarioMode(last.mode);
     pushToast('info', 'Reverted Last Parameter Change');
   };
 
@@ -618,22 +682,33 @@ export default function App() {
 
   // AI Advisor
   const sendAdvisorQuestion = async (question: string) => {
+    const trimmed = question.trim();
+    if (!trimmed || advisorInFlightRef.current) return;
+
+    const seq = ++advisorSeqRef.current;
+    const controller = new AbortController();
+    advisorAbortRef.current?.abort();
+    advisorAbortRef.current = controller;
+    advisorInFlightRef.current = true;
+
+    const historySnapshot = advisorMessagesRef.current.map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
     const userMsg: AdvisorMessage = {
       id: `msg-u-${Date.now()}`,
       role: 'user',
-      content: question,
+      content: trimmed,
       timestamp: new Date().toISOString(),
     };
     setAdvisorMessages((prev) => [...prev, userMsg]);
     setAdvisorLoading(true);
 
     try {
-      const data = await postAdvisor({
-        question,
-        history: advisorMessages.map((m) => ({
-          role: m.role,
-          content: m.content,
-        })),
+      const payload = buildCompactAdvisorPayload({
+        question: trimmed,
+        history: historySnapshot,
         activePlan,
         activeVariables: simVariables,
         calculatedFinancials: simulatedFinancials,
@@ -641,6 +716,9 @@ export default function App() {
         scenarioLabel: scenarioMode,
         riskItems,
       });
+      const data = await postAdvisor(payload, { signal: controller.signal });
+      if (seq !== advisorSeqRef.current) return;
+
       const assistantMsg: AdvisorMessage = {
         id: `msg-a-${Date.now()}`,
         role: 'assistant',
@@ -649,6 +727,9 @@ export default function App() {
       };
       setAdvisorMessages((prev) => [...prev, assistantMsg]);
     } catch (err: unknown) {
+      if (seq !== advisorSeqRef.current || isRequestCancelledError(err)) {
+        return;
+      }
       const errMsg: AdvisorMessage = {
         id: `msg-e-${Date.now()}`,
         role: 'assistant',
@@ -659,7 +740,11 @@ export default function App() {
       };
       setAdvisorMessages((prev) => [...prev, errMsg]);
     } finally {
-      setAdvisorLoading(false);
+      if (seq === advisorSeqRef.current) {
+        advisorAbortRef.current = null;
+        advisorInFlightRef.current = false;
+        setAdvisorLoading(false);
+      }
     }
   };
 
@@ -695,7 +780,7 @@ export default function App() {
   };
 
   const handleExportActivePDF = (recommendations?: string[]) => {
-    exportFinancialSummaryPDF({
+    void exportFinancialSummaryPDF({
       plan: activePlan,
       baselineFinancials,
       simulatedVariables: simVariables,
@@ -703,8 +788,14 @@ export default function App() {
       scenarioMode,
       riskItems,
       recommendations,
-    });
-    pushToast('success', 'PDF Export Started', `${activePlan.name} executive report downloaded.`);
+    })
+      .then(() => {
+        pushToast('success', 'PDF Export Started', `${activePlan.name} executive report downloaded.`);
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : 'Unable to export PDF report.';
+        pushToast('warning', 'PDF Export Failed', message);
+      });
   };
 
   const handleExportActiveCSV = (recommendations?: string[]) => {
@@ -727,14 +818,20 @@ export default function App() {
       targetPlan.capitalAllocation,
       targetPlan.baselineVariables
     );
-    exportFinancialSummaryPDF({
+    void exportFinancialSummaryPDF({
       plan: targetPlan,
       baselineFinancials: baseFin,
       simulatedVariables: isCurrent ? simVariables : targetPlan.baselineVariables,
       simulatedFinancials: isCurrent ? simulatedFinancials : baseFin,
       scenarioMode: isCurrent ? scenarioMode : 'baseline',
-    });
-    pushToast('success', 'PDF Export Started', `${targetPlan.name} exported.`);
+    })
+      .then(() => {
+        pushToast('success', 'PDF Export Started', `${targetPlan.name} exported.`);
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : 'Unable to export PDF report.';
+        pushToast('warning', 'PDF Export Failed', message);
+      });
   };
 
   const handleExportPlanCSV = (targetPlan: BusinessPlan) => {
@@ -805,6 +902,7 @@ export default function App() {
     setRiskOverrides({});
     setSavedReports([]);
     setActivityLog(INITIAL_ACTIVITY_LOG);
+    cancelAdvisorRequest();
     setAdvisorMessages([]);
     setActiveSection('overview');
     pushToast('info', 'Workspace Reset to Nova Coffee Lab Default');
@@ -812,7 +910,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen bg-[#F4F6FB] dark:bg-[#0B1024] text-slate-900 dark:text-[#F7F8FC] flex transition-colors">
+      <div className="min-h-screen bg-[var(--color-canvas)] text-[var(--color-text-primary)] flex overflow-x-clip">
         <Sidebar
           activeSection={activeSection}
           onSelect={setActiveSection}
@@ -851,13 +949,14 @@ export default function App() {
             }}
           />
 
-          <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 lg:py-8 max-w-[1440px] w-full mx-auto">
+          <main className="flex-1 px-4 sm:px-6 lg:px-8 pt-5 pb-[calc(var(--bottom-nav-height)+var(--safe-bottom)+1.5rem)] lg:py-8 max-w-[1440px] w-full mx-auto">
             <motion.div
               key={activeSection}
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
+              <Suspense fallback={<ViewLoadingSkeleton />}>
               {activeSection === 'overview' && (
                 <DashboardView
                   plans={plans}
@@ -995,7 +1094,11 @@ export default function App() {
                   baselineFinancials={baselineFinancials}
                   messages={advisorMessages}
                   onSendMessage={sendAdvisorQuestion}
-                  onClearChat={() => setAdvisorMessages([])}
+                  onClearChat={() => {
+                    cancelAdvisorRequest();
+                    setAdvisorMessages([]);
+                  }}
+                  onCancelRequest={cancelAdvisorRequest}
                   isLoading={advisorLoading}
                 />
               )}
@@ -1033,9 +1136,16 @@ export default function App() {
                   onResetWorkspace={handleResetWorkspace}
                 />
               )}
+              </Suspense>
             </motion.div>
           </main>
         </div>
+
+        <MobileBottomNav
+          activeSection={activeSection}
+          onSelect={setActiveSection}
+          onOpenMore={() => setMobileMenuOpen(true)}
+        />
 
         <ToastContainer
           toasts={toasts}

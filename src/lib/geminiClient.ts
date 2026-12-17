@@ -1,10 +1,15 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import { normalizeDiscoverResponse } from './discoverNormalizer';
+import type {
+  OpportunityDiscoveryInput,
+  OpportunityDiscoveryResponse,
+} from '../types/nexora';
 
-// Injected at build time by vite.config.ts. Only the Android build embeds a value.
+// Legacy on-device client retained for reference; frontend/APK builds route via aiApi.ts -> Express server.
 declare const __NEXORA_GEMINI_KEY__: string;
 
 const MISSING_KEY_MESSAGE =
-  'This build has no Gemini API key, so the AI features are switched off. Add the GEMINI_API_KEY secret to the repository and run the Android build again.';
+  'This build has no Gemini API key, so the AI features are switched off. Connect to the NEXORA backend server instead.';
 
 function sanitizeText(val: unknown, maxLen = 500): string {
   if (typeof val !== 'string') return '';
@@ -17,6 +22,8 @@ function sanitizePositiveNumber(val: unknown, min: number, max: number, fallback
   return Math.min(max, Math.max(min, num));
 }
 
+export { normalizeDiscoverResponse };
+
 function getClient(): GoogleGenAI | null {
   const apiKey = typeof __NEXORA_GEMINI_KEY__ === 'string' ? __NEXORA_GEMINI_KEY__ : '';
   if (!apiKey || apiKey.trim().length < 10) return null;
@@ -25,22 +32,21 @@ function getClient(): GoogleGenAI | null {
 
 /** Same request the Express server handles at POST /api/discover, run on the device. */
 export async function requestDiscover(
-  input: Record<string, unknown>
-): Promise<{ methodologySummary: string; opportunities: Record<string, unknown>[] }> {
+  input: OpportunityDiscoveryInput
+): Promise<OpportunityDiscoveryResponse> {
   const ai = getClient();
   if (!ai) throw new Error(MISSING_KEY_MESSAGE);
 
-  const body = input ?? {};
-  const capitalEGP = sanitizePositiveNumber(body.capitalEGP, 5000, 100_000_000, 50000);
-  const weeklyHours = sanitizePositiveNumber(body.weeklyHours, 5, 100, 40);
-  const country = sanitizeText(body.country, 100) || 'Egypt';
-  const city = sanitizeText(body.city, 100) || 'Cairo';
-  const skills = sanitizeText(body.skills, 400);
-  const interests = sanitizeText(body.interests, 400);
-  const industry = sanitizeText(body.industry, 160) || 'Open to best fit';
-  const riskTolerance = sanitizeText(body.riskTolerance, 40) || 'Moderate';
-  const businessType = sanitizeText(body.businessType, 40) || 'Hybrid';
-  const goalHorizon = sanitizeText(body.goalHorizon, 40) || 'Long-term';
+  const capitalEGP = sanitizePositiveNumber(input.capitalEGP, 5000, 100_000_000, 50000);
+  const weeklyHours = sanitizePositiveNumber(input.weeklyHours, 5, 100, 40);
+  const country = sanitizeText(input.country, 100) || 'Egypt';
+  const city = sanitizeText(input.city, 100) || 'Cairo';
+  const skills = sanitizeText(input.skills, 400);
+  const interests = sanitizeText(input.interests, 400);
+  const industry = sanitizeText(input.industry, 160) || 'Open to best fit';
+  const riskTolerance = sanitizeText(input.riskTolerance, 40) || 'Moderate';
+  const businessType = sanitizeText(input.businessType, 40) || 'Hybrid';
+  const goalHorizon = sanitizeText(input.goalHorizon, 40) || 'Long-term';
 
   if (!skills || !interests) {
     throw new Error('Please provide your skills and business interests.');
@@ -202,42 +208,8 @@ Requirements:
   const rawText = (response.text ?? '').trim();
   if (!rawText) throw new Error('Empty response returned from Gemini API.');
 
-  const parsed = JSON.parse(rawText);
-  const opportunities: Record<string, unknown>[] = Array.isArray(parsed.opportunities)
-    ? parsed.opportunities.slice(0, 6).map((opp: Record<string, unknown>, idx: number) => ({
-        ...opp,
-        id: sanitizeText(opp.id, 64) || `opp-${Date.now()}-${idx}`,
-        businessType:
-          opp.businessType === 'Online' || opp.businessType === 'Physical' || opp.businessType === 'Hybrid'
-            ? opp.businessType
-            : 'Hybrid',
-        operationalComplexity:
-          opp.operationalComplexity === 'Low' ||
-          opp.operationalComplexity === 'Moderate' ||
-          opp.operationalComplexity === 'High'
-            ? opp.operationalComplexity
-            : 'Moderate',
-        modeledRiskLevel:
-          opp.modeledRiskLevel === 'Low' ||
-          opp.modeledRiskLevel === 'Moderate' ||
-          opp.modeledRiskLevel === 'High'
-            ? opp.modeledRiskLevel
-            : 'Moderate',
-        competitionLevel:
-          opp.competitionLevel === 'Low' ||
-          opp.competitionLevel === 'Moderate' ||
-          opp.competitionLevel === 'High'
-            ? opp.competitionLevel
-            : 'Moderate',
-      }))
-    : [];
-
-  return {
-    methodologySummary:
-      sanitizeText(parsed.methodologySummary, 1000) ||
-      'These opportunities combine your entered constraints with illustrative planning assumptions, not verified market research.',
-    opportunities,
-  };
+  const parsed: unknown = JSON.parse(rawText);
+  return normalizeDiscoverResponse(parsed);
 }
 
 /** Same request the Express server handles at POST /api/advisor, run on the device. */

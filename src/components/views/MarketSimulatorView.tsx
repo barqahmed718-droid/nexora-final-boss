@@ -10,9 +10,16 @@ import {
   applyMarketConditionsToVariables,
   calculateFinancials,
   formatEGP,
+  formatEGPDecimal,
   formatPercent,
 } from '../../engine/financialEngine';
 import { DEFAULT_MARKET_CONDITIONS } from '../../data/demoData';
+import {
+  Button,
+  LedgerCard,
+  SelectField,
+  StatusBadge,
+} from '../common/UiPrimitives';
 import { TimeHorizonChart } from '../charts/EnterpriseCharts';
 
 interface MarketSimulatorViewProps {
@@ -43,6 +50,8 @@ export const MarketSimulatorView: React.FC<MarketSimulatorViewProps> = ({
   const volumeDelta =
     marketFinancials.effectiveSalesVolume - baselineFinancials.effectiveSalesVolume;
   const profitDelta = marketFinancials.netProfit - baselineFinancials.netProfit;
+  const revDelta = marketFinancials.monthlyRevenue - baselineFinancials.monthlyRevenue;
+
   const marketPositionScore = Math.max(
     15,
     Math.min(
@@ -56,257 +65,462 @@ export const MarketSimulatorView: React.FC<MarketSimulatorViewProps> = ({
     )
   );
 
+  const riskTone =
+    marketFinancials.overallRiskScore >= 70
+      ? 'danger'
+      : marketFinancials.overallRiskScore >= 48
+        ? 'warning'
+        : 'positive';
+
+  const positionTone =
+    marketPositionScore >= 70
+      ? 'positive'
+      : marketPositionScore >= 45
+        ? 'warning'
+        : 'danger';
+
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-[#F7F8FC]">
+      {/* Editorial Header */}
+      <header className="pb-5 border-b border-[var(--color-border)] flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-1.5 min-w-0 max-w-2xl">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
+            <span className="font-semibold text-[var(--color-analytical)]">
+              External Pressure Studio
+            </span>
+            <span aria-hidden="true">/</span>
+            <span className="font-medium text-[var(--color-text-primary)]">{plan.name}</span>
+            <StatusBadge tone="neutral">Hypothetical Sensitivity</StatusBadge>
+          </div>
+          <h1 className="nexora-page-title text-[var(--color-text-primary)]">
             Market Simulator
           </h1>
-          <p className="text-sm text-slate-600 dark:text-[#8992AA] mt-1">
-            Model hypothetical external market pressures—competitors, seasonality, inflation, and
-            customer shifts—against <span className="font-semibold text-slate-900 dark:text-white">{plan.name}</span>.
+          <p className="text-sm text-[var(--color-text-secondary)]">
+            Test external macro and competitive shifts—competitors, seasonality, inflation, and
+            demand swings—against baseline assumptions.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => onUpdateMarket(DEFAULT_MARKET_CONDITIONS)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-[#242B4D] text-xs font-medium text-slate-700 dark:text-slate-200"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Reset Market Conditions</span>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
             onClick={() => onApplyToDigitalTwin(shockedVars)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-gradient-to-r from-[#7957FF] to-[#35D8F2] text-white text-xs font-semibold"
           >
             <span>Apply Shock to Digital Twin</span>
             <ArrowRight className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         </div>
       </header>
 
-      <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-slate-50 dark:bg-[#141A35] p-3.5 flex items-center gap-2.5 text-xs text-slate-600 dark:text-[#8992AA]">
-        <Info className="h-4 w-4 text-[#35D8F2] shrink-0" />
-        <span>
-          These external scenarios are hypothetical sensitivity tests built for strategic planning—not
-          verified predictions of actual market behavior.
-        </span>
-      </div>
+      {/* Primary Market Impact Summary Strip */}
+      <LedgerCard variant="inset" className="p-4 sm:p-5 space-y-4">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1">
+            <span className="nexora-label">Modeled Sales Volume</span>
+            <p className="text-lg font-bold nexora-metric text-[var(--color-text-primary)] whitespace-nowrap">
+              {marketFinancials.effectiveSalesVolume} {plan.unitLabel}s
+            </p>
+            <p
+              className={`text-[11px] font-mono-num ${
+                volumeDelta >= 0 ? 'text-[var(--color-positive)]' : 'text-[var(--color-danger)]'
+              }`}
+            >
+              {volumeDelta >= 0 ? `+${volumeDelta}` : volumeDelta} vs baseline
+            </p>
+          </div>
 
-      {/* Market Impact Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-4">
-          <p className="text-[11px] text-slate-400">Modeled Sales Volume</p>
-          <p className="mt-1 text-lg font-bold font-mono-num text-slate-900 dark:text-white">
-            {marketFinancials.effectiveSalesVolume} {plan.unitLabel}s
-          </p>
-          <p className="text-[11px] font-mono-num text-slate-500">
-            {volumeDelta >= 0 ? `+${volumeDelta}` : volumeDelta} vs baseline
-          </p>
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1">
+            <span className="nexora-label">Effective Price (Post-Pressure)</span>
+            <p className="text-lg font-bold nexora-metric text-[var(--color-analytical)] whitespace-nowrap">
+              {formatEGP(marketFinancials.effectiveSellingPrice)}
+            </p>
+            <p className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+              Discount pressure: {shockedVars.discountPct}%
+            </p>
+          </div>
+
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1">
+            <span className="nexora-label">Modeled Net Profit</span>
+            <p
+              className={`text-lg font-bold nexora-metric whitespace-nowrap ${
+                marketFinancials.netProfit >= 0
+                  ? 'text-[var(--color-positive)]'
+                  : 'text-[var(--color-danger)]'
+              }`}
+            >
+              {formatEGP(marketFinancials.netProfit, true)}
+            </p>
+            <p
+              className={`text-[11px] font-mono-num ${
+                profitDelta >= 0 ? 'text-[var(--color-positive)]' : 'text-[var(--color-danger)]'
+              }`}
+            >
+              {formatEGP(profitDelta, true)} impact
+            </p>
+          </div>
+
+          <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1">
+            <span className="nexora-label">Market Position Index</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-lg font-bold nexora-metric text-[var(--color-accent)]">
+                {marketPositionScore}
+                <span className="text-xs font-normal text-[var(--color-text-muted)]">/100</span>
+              </span>
+              <StatusBadge tone={positionTone}>
+                Margin {formatPercent(marketFinancials.profitMarginPct)}
+              </StatusBadge>
+            </div>
+          </div>
+
+          <div className="col-span-2 lg:col-span-1 rounded-[var(--radius-md)] bg-[var(--color-surface-primary)] border border-[var(--color-border)] p-3.5 space-y-1">
+            <span className="nexora-label">Business Risk Score</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`text-lg font-bold nexora-metric ${
+                  riskTone === 'danger'
+                    ? 'text-[var(--color-danger)]'
+                    : riskTone === 'warning'
+                      ? 'text-[var(--color-warning)]'
+                      : 'text-[var(--color-positive)]'
+                }`}
+              >
+                {marketFinancials.overallRiskScore}
+                <span className="text-xs font-normal text-[var(--color-text-muted)]">/100</span>
+              </span>
+              <StatusBadge tone={riskTone}>{marketFinancials.riskLevel}</StatusBadge>
+            </div>
+          </div>
         </div>
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-4">
-          <p className="text-[11px] text-slate-400">Effective Price (Post-Pressure)</p>
-          <p className="mt-1 text-lg font-bold font-mono-num text-[#35D8F2]">
-            {formatEGP(marketFinancials.effectiveSellingPrice)}
-          </p>
-          <p className="text-[11px] font-mono-num text-slate-500">
-            Discount pressure: {shockedVars.discountPct}%
-          </p>
+
+        <div className="flex items-start gap-2 text-xs text-[var(--color-text-muted)]">
+          <Info className="h-3.5 w-3.5 text-[var(--color-analytical)] shrink-0 mt-0.5" />
+          <span>
+            External scenario models are hypothetical sensitivity stress tests built for planning—not
+            verified predictions of market demand.
+          </span>
         </div>
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-4">
-          <p className="text-[11px] text-slate-400">Modeled Net Profit</p>
-          <p
-            className={`mt-1 text-lg font-bold font-mono-num ${
-              marketFinancials.netProfit >= 0 ? 'text-[#31C48D]' : 'text-[#FF657A]'
-            }`}
-          >
-            {formatEGP(marketFinancials.netProfit, true)}
-          </p>
-          <p className="text-[11px] font-mono-num text-slate-500">
-            {formatEGP(profitDelta, true)} impact
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-4">
-          <p className="text-[11px] text-slate-400">Market Position Index</p>
-          <p className="mt-1 text-lg font-bold font-mono-num text-[#B6A6FF]">
-            {marketPositionScore}/100
-          </p>
-          <p className="text-[11px] text-slate-500">
-            Margin: {formatPercent(marketFinancials.profitMarginPct)}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-4">
-          <p className="text-[11px] text-slate-400">Business Risk Score</p>
-          <p
-            className={`mt-1 text-lg font-bold font-mono-num ${
-              marketFinancials.overallRiskScore >= 70
-                ? 'text-[#FF657A]'
-                : marketFinancials.overallRiskScore >= 48
-                  ? 'text-[#F6B94A]'
-                  : 'text-[#31C48D]'
-            }`}
-          >
-            {marketFinancials.overallRiskScore}/100 ({marketFinancials.riskLevel})
-          </p>
+      </LedgerCard>
+
+      {/* Main Modeling Workspace (5 / 7 Split) */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Market Controls Panel */}
+        <LedgerCard className="lg:col-span-5 p-5 sm:p-6 space-y-5">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--color-border)]">
+            <div className="flex items-center gap-2">
+              <Globe2 className="h-4 w-4 text-[var(--color-accent)]" />
+              <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                Hypothetical Market Forces
+              </h2>
+            </div>
+            <span className="text-[11px] text-[var(--color-text-muted)]">Live shock model</span>
+          </div>
+
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="mkt-competitor"
+                className="flex justify-between text-xs font-medium text-[var(--color-text-primary)]"
+              >
+                <span>Competitor Activity Intensity</span>
+                <span className="font-mono-num text-[var(--color-text-secondary)]">
+                  {market.competitorIntensity}/100
+                </span>
+              </label>
+              <input
+                id="mkt-competitor"
+                name="competitorIntensity"
+                type="range"
+                min={0}
+                max={100}
+                value={market.competitorIntensity}
+                onChange={(e) =>
+                  onUpdateMarket({ ...market, competitorIntensity: Number(e.target.value) })
+                }
+                className="nexora-slider"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="mkt-demand"
+                className="flex justify-between text-xs font-medium text-[var(--color-text-primary)]"
+              >
+                <span>Customer Demand Shift</span>
+                <span className="font-mono-num text-[var(--color-text-secondary)]">
+                  {market.demandShiftPct > 0
+                    ? `+${market.demandShiftPct}%`
+                    : `${market.demandShiftPct}%`}
+                </span>
+              </label>
+              <input
+                id="mkt-demand"
+                name="demandShiftPct"
+                type="range"
+                min={-40}
+                max={40}
+                step={2}
+                value={market.demandShiftPct}
+                onChange={(e) =>
+                  onUpdateMarket({ ...market, demandShiftPct: Number(e.target.value) })
+                }
+                className="nexora-slider"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="mkt-inflation"
+                className="flex justify-between text-xs font-medium text-[var(--color-text-primary)]"
+              >
+                <span>Supplier Price Inflation</span>
+                <span className="font-mono-num text-[var(--color-text-secondary)]">
+                  {market.supplierInflationPct >= 0
+                    ? `+${market.supplierInflationPct}%`
+                    : `${market.supplierInflationPct}%`}
+                </span>
+              </label>
+              <input
+                id="mkt-inflation"
+                name="supplierInflationPct"
+                type="range"
+                min={-15}
+                max={50}
+                step={1}
+                value={market.supplierInflationPct}
+                onChange={(e) =>
+                  onUpdateMarket({ ...market, supplierInflationPct: Number(e.target.value) })
+                }
+                className="nexora-slider"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="mkt-preference"
+                className="flex justify-between text-xs font-medium text-[var(--color-text-primary)]"
+              >
+                <span>Customer Preference Shift</span>
+                <span className="font-mono-num text-[var(--color-text-secondary)]">
+                  {market.preferenceShiftPct > 0
+                    ? `+${market.preferenceShiftPct}%`
+                    : `${market.preferenceShiftPct}%`}
+                </span>
+              </label>
+              <input
+                id="mkt-preference"
+                name="preferenceShiftPct"
+                type="range"
+                min={-25}
+                max={25}
+                step={1}
+                value={market.preferenceShiftPct}
+                onChange={(e) =>
+                  onUpdateMarket({ ...market, preferenceShiftPct: Number(e.target.value) })
+                }
+                className="nexora-slider"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div className="space-y-1">
+                <label htmlFor="mkt-seasonality" className="nexora-label block">
+                  Seasonal Demand
+                </label>
+                <SelectField
+                  id="mkt-seasonality"
+                  name="seasonality"
+                  value={market.seasonality}
+                  onChange={(e) =>
+                    onUpdateMarket({
+                      ...market,
+                      seasonality: e.target.value as MarketConditions['seasonality'],
+                    })
+                  }
+                >
+                  <option value="Off-Peak">Off-Peak (-18%)</option>
+                  <option value="Normal">Normal Baseline</option>
+                  <option value="Peak Season">Peak Season (+20%)</option>
+                </SelectField>
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="mkt-economic" className="nexora-label block">
+                  Economic Pressure
+                </label>
+                <SelectField
+                  id="mkt-economic"
+                  name="economicPressure"
+                  value={market.economicPressure}
+                  onChange={(e) =>
+                    onUpdateMarket({
+                      ...market,
+                      economicPressure: e.target.value as MarketConditions['economicPressure'],
+                    })
+                  }
+                >
+                  <option value="Mild">Mild</option>
+                  <option value="Moderate">Moderate (-7%)</option>
+                  <option value="Severe">Severe (-16%)</option>
+                </SelectField>
+              </div>
+            </div>
+
+            <label
+              htmlFor="mkt-new-competitor"
+              className="flex items-center justify-between gap-3 pt-3 border-t border-[var(--color-border)] text-xs cursor-pointer min-h-[40px]"
+            >
+              <span className="font-medium text-[var(--color-text-primary)]">
+                New Competitor Enters Neighborhood
+              </span>
+              <input
+                id="mkt-new-competitor"
+                name="newCompetitorEntry"
+                type="checkbox"
+                checked={market.newCompetitorEntry}
+                onChange={(e) =>
+                  onUpdateMarket({ ...market, newCompetitorEntry: e.target.checked })
+                }
+                className="h-4 w-4 accent-[var(--color-accent)] cursor-pointer shrink-0"
+              />
+            </label>
+          </div>
+        </LedgerCard>
+
+        {/* Right Visualization + Baseline Comparison Ledger */}
+        <div className="lg:col-span-7 space-y-5">
+          <LedgerCard className="p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                  12-Month Market Scenario Timeline
+                </h2>
+                <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+                  Projects monthly revenue, operating expenses, and cash trajectory under selected
+                  market pressures.
+                </p>
+              </div>
+              <StatusBadge tone="neutral">12M Outlook</StatusBadge>
+            </div>
+            <TimeHorizonChart
+              projection={marketFinancials.twelveMonthProjection}
+              horizon={12}
+            />
+          </LedgerCard>
+
+          <LedgerCard variant="inset" className="p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="nexora-card-title text-[var(--color-text-primary)]">
+                Baseline vs. Market-Adjusted Assumptions
+              </h2>
+              <span className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+                Rev delta {formatEGP(revDelta, true)}
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--color-border)] text-[var(--color-text-muted)]">
+                    <th className="py-2 pr-3 font-medium">Dimension</th>
+                    <th className="py-2 px-3 text-right font-medium">Baseline</th>
+                    <th className="py-2 px-3 text-right font-medium">Market Adjusted</th>
+                    <th className="py-2 pl-3 text-right font-medium">Shift</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--color-border)] font-mono-num">
+                  <tr>
+                    <td className="py-2 pr-3 font-sans text-[var(--color-text-secondary)]">
+                      Monthly Volume
+                    </td>
+                    <td className="py-2 px-3 text-right text-[var(--color-text-muted)] whitespace-nowrap">
+                      {baselineFinancials.effectiveSalesVolume} {plan.unitLabel}s
+                    </td>
+                    <td className="py-2 px-3 text-right font-semibold text-[var(--color-text-primary)] whitespace-nowrap">
+                      {marketFinancials.effectiveSalesVolume} {plan.unitLabel}s
+                    </td>
+                    <td
+                      className={`py-2 pl-3 text-right font-semibold whitespace-nowrap ${
+                        volumeDelta >= 0
+                          ? 'text-[var(--color-positive)]'
+                          : 'text-[var(--color-danger)]'
+                      }`}
+                    >
+                      {volumeDelta >= 0 ? `+${volumeDelta}` : volumeDelta}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 pr-3 font-sans text-[var(--color-text-secondary)]">
+                      Effective Unit Price
+                    </td>
+                    <td className="py-2 px-3 text-right text-[var(--color-text-muted)] whitespace-nowrap">
+                      {formatEGPDecimal(baselineFinancials.effectiveSellingPrice)}
+                    </td>
+                    <td className="py-2 px-3 text-right font-semibold text-[var(--color-text-primary)] whitespace-nowrap">
+                      {formatEGPDecimal(marketFinancials.effectiveSellingPrice)}
+                    </td>
+                    <td className="py-2 pl-3 text-right text-[var(--color-text-muted)] whitespace-nowrap">
+                      {formatEGPDecimal(
+                        marketFinancials.effectiveSellingPrice -
+                          baselineFinancials.effectiveSellingPrice
+                      )}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 pr-3 font-sans text-[var(--color-text-secondary)]">
+                      Unit Raw Material Cost
+                    </td>
+                    <td className="py-2 px-3 text-right text-[var(--color-text-muted)] whitespace-nowrap">
+                      {formatEGPDecimal(plan.baselineVariables.unitRawMaterialCost)}
+                    </td>
+                    <td className="py-2 px-3 text-right font-semibold text-[var(--color-text-primary)] whitespace-nowrap">
+                      {formatEGPDecimal(shockedVars.unitRawMaterialCost)}
+                    </td>
+                    <td className="py-2 pl-3 text-right text-[var(--color-text-muted)] whitespace-nowrap">
+                      {shockedVars.supplierPriceChangePct >= 0
+                        ? `+${shockedVars.supplierPriceChangePct}%`
+                        : `${shockedVars.supplierPriceChangePct}%`}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 pr-3 font-sans text-[var(--color-text-secondary)]">
+                      Net Monthly Profit
+                    </td>
+                    <td className="py-2 px-3 text-right text-[var(--color-text-muted)] whitespace-nowrap">
+                      {formatEGP(baselineFinancials.netProfit, true)}
+                    </td>
+                    <td
+                      className={`py-2 px-3 text-right font-semibold whitespace-nowrap ${
+                        marketFinancials.netProfit >= 0
+                          ? 'text-[var(--color-positive)]'
+                          : 'text-[var(--color-danger)]'
+                      }`}
+                    >
+                      {formatEGP(marketFinancials.netProfit, true)}
+                    </td>
+                    <td
+                      className={`py-2 pl-3 text-right font-semibold whitespace-nowrap ${
+                        profitDelta >= 0
+                          ? 'text-[var(--color-positive)]'
+                          : 'text-[var(--color-danger)]'
+                      }`}
+                    >
+                      {formatEGP(profitDelta, true)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </LedgerCard>
         </div>
       </section>
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Market Controls */}
-        <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4">
-          <div className="flex items-center gap-2">
-            <Globe2 className="h-4 w-4 text-[#7957FF]" />
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              Hypothetical Market Forces
-            </h2>
-          </div>
-
-          <label className="block space-y-1">
-            <span className="flex justify-between text-xs text-slate-600 dark:text-slate-300">
-              <span>Competitor Activity Intensity</span>
-              <span className="font-mono-num">{market.competitorIntensity}/100</span>
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={market.competitorIntensity}
-              onChange={(e) =>
-                onUpdateMarket({ ...market, competitorIntensity: Number(e.target.value) })
-              }
-              className="nexora-slider"
-            />
-          </label>
-
-          <label className="block space-y-1">
-            <span className="flex justify-between text-xs text-slate-600 dark:text-slate-300">
-              <span>Customer Demand Shift</span>
-              <span className="font-mono-num">
-                {market.demandShiftPct > 0 ? `+${market.demandShiftPct}%` : `${market.demandShiftPct}%`}
-              </span>
-            </span>
-            <input
-              type="range"
-              min={-40}
-              max={40}
-              step={2}
-              value={market.demandShiftPct}
-              onChange={(e) =>
-                onUpdateMarket({ ...market, demandShiftPct: Number(e.target.value) })
-              }
-              className="nexora-slider"
-            />
-          </label>
-
-          <label className="block space-y-1">
-            <span className="flex justify-between text-xs text-slate-600 dark:text-slate-300">
-              <span>Supplier Price Inflation</span>
-              <span className="font-mono-num">+{market.supplierInflationPct}%</span>
-            </span>
-            <input
-              type="range"
-              min={-15}
-              max={50}
-              step={1}
-              value={market.supplierInflationPct}
-              onChange={(e) =>
-                onUpdateMarket({ ...market, supplierInflationPct: Number(e.target.value) })
-              }
-              className="nexora-slider"
-            />
-          </label>
-
-          <label className="block space-y-1">
-            <span className="flex justify-between text-xs text-slate-600 dark:text-slate-300">
-              <span>Customer Preference Shift</span>
-              <span className="font-mono-num">{market.preferenceShiftPct}%</span>
-            </span>
-            <input
-              type="range"
-              min={-25}
-              max={25}
-              step={1}
-              value={market.preferenceShiftPct}
-              onChange={(e) =>
-                onUpdateMarket({ ...market, preferenceShiftPct: Number(e.target.value) })
-              }
-              className="nexora-slider"
-            />
-          </label>
-
-          <div className="grid grid-cols-2 gap-3 pt-1">
-            <label className="space-y-1 block">
-              <span className="text-xs text-slate-500">Seasonal Demand</span>
-              <select
-                value={market.seasonality}
-                onChange={(e) =>
-                  onUpdateMarket({
-                    ...market,
-                    seasonality: e.target.value as MarketConditions['seasonality'],
-                  })
-                }
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-2.5 py-2 text-xs text-slate-900 dark:text-white"
-              >
-                <option value="Off-Peak">Off-Peak (-18%)</option>
-                <option value="Normal">Normal Baseline</option>
-                <option value="Peak Season">Peak Season (+20%)</option>
-              </select>
-            </label>
-
-            <label className="space-y-1 block">
-              <span className="text-xs text-slate-500">Economic Pressure</span>
-              <select
-                value={market.economicPressure}
-                onChange={(e) =>
-                  onUpdateMarket({
-                    ...market,
-                    economicPressure: e.target.value as MarketConditions['economicPressure'],
-                  })
-                }
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-2.5 py-2 text-xs text-slate-900 dark:text-white"
-              >
-                <option value="Mild">Mild</option>
-                <option value="Moderate">Moderate (-7%)</option>
-                <option value="Severe">Severe (-16%)</option>
-              </select>
-            </label>
-          </div>
-
-          <label className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-[#242B4D] text-xs cursor-pointer">
-            <span className="font-medium text-slate-700 dark:text-slate-200">
-              New Competitor Enters Neighborhood
-            </span>
-            <input
-              type="checkbox"
-              checked={market.newCompetitorEntry}
-              onChange={(e) =>
-                onUpdateMarket({ ...market, newCompetitorEntry: e.target.checked })
-              }
-              className="h-4 w-4 accent-[#7957FF]"
-            />
-          </label>
-        </section>
-
-        {/* Market Scenario Timeline */}
-        <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4">
-          <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-            12-Month Market Scenario Timeline
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-[#8992AA]">
-            Projects monthly revenue, operating expenses, and cash trajectory under the selected
-            external market forces.
-          </p>
-          <TimeHorizonChart
-            projection={marketFinancials.twelveMonthProjection}
-            horizon={12}
-          />
-        </section>
-      </div>
     </div>
   );
 };
-

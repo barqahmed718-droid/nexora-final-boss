@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 import type {
   BusinessPlan,
   CalculatedFinancials,
@@ -305,7 +304,7 @@ export function exportFinancialSummaryCSV(payload: ExportSummaryPayload): void {
   triggerFileDownload(blob, `${makeFileSlug(plan.name)}-nexora-report.csv`);
 }
 
-export function exportFinancialSummaryPDF(payload: ExportSummaryPayload): void {
+export async function exportFinancialSummaryPDF(payload: ExportSummaryPayload): Promise<void> {
   const { plan, baselineFinancials } = payload;
   const simVars = payload.simulatedVariables ?? plan.baselineVariables;
   const simFin =
@@ -323,6 +322,7 @@ export function exportFinancialSummaryPDF(payload: ExportSummaryPayload): void {
     day: 'numeric',
   });
 
+  const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 14;
@@ -632,7 +632,7 @@ export function exportFinancialSummaryPDF(payload: ExportSummaryPayload): void {
     doc.text(`Page ${p} of ${totalPages}`, pageW - margin, 288, { align: 'right' });
   }
 
-  void saveReportFile(
+  await saveReportFile(
     doc.output('blob'),
     `${makeFileSlug(plan.name)}-nexora-report.pdf`
   );

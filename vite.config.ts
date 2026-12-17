@@ -4,16 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(({ mode }) => {
-  // The Android build embeds the Gemini key so the app can call the API
-  // directly. Web builds always get an empty string, so the key is never
-  // shipped to a browser bundle.
-  const isAndroidBuild = mode === 'android';
-  const geminiKey = isAndroidBuild ? process.env.GEMINI_API_KEY ?? '' : '';
+export default defineConfig(() => {
   return {
-    define: {
-      __NEXORA_GEMINI_KEY__: JSON.stringify(geminiKey),
-    },
     plugins: [
       react(),
       tailwindcss(),

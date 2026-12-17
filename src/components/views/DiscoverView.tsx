@@ -1,14 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
   Loader2,
-  AlertCircle,
   Info,
   X,
   PlusCircle,
   Wand2,
   GitCompare,
   Eye,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type {
   BusinessType,
@@ -17,7 +17,20 @@ import type {
 } from '../../types/nexora';
 import { FALLBACK_DEMO_OPPORTUNITIES } from '../../data/demoData';
 import { formatEGP } from '../../engine/financialEngine';
-import { postDiscover } from '../../lib/aiApi';
+import { isRequestCancelledError, postDiscover } from '../../lib/aiApi';
+import {
+  Button,
+  EmptyState,
+  ErrorBanner,
+  IconButton,
+  InputField,
+  LedgerCard,
+  SearchInput,
+  SegmentedControl,
+  SelectField,
+  StatusBadge,
+  type StatusTone,
+} from '../common/UiPrimitives';
 
 interface DiscoverViewProps {
   defaultCountry: string;
@@ -34,6 +47,28 @@ type FilterMode =
   | 'lowest-risk'
   | 'online'
   | 'physical';
+
+const FILTER_OPTIONS: ReadonlyArray<{ id: FilterMode; label: string }> = [
+  { id: 'all', label: 'All Results' },
+  { id: 'lowest-capital', label: 'Lowest Capital' },
+  { id: 'lowest-complexity', label: 'Lowest Complexity' },
+  { id: 'highest-profit', label: 'Highest Profit' },
+  { id: 'lowest-risk', label: 'Lowest Risk' },
+  { id: 'online', label: 'Online' },
+  { id: 'physical', label: 'Physical' },
+];
+
+const RISK_TONE: Record<OpportunitySuggestion['modeledRiskLevel'], StatusTone> = {
+  Low: 'positive',
+  Moderate: 'warning',
+  High: 'danger',
+};
+
+const COMPLEXITY_TONE: Record<OpportunitySuggestion['operationalComplexity'], StatusTone> = {
+  Low: 'analytical',
+  Moderate: 'neutral',
+  High: 'warning',
+};
 
 export const DiscoverView: React.FC<DiscoverViewProps> = ({
   defaultCountry,
@@ -63,12 +98,45 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
     FALLBACK_DEMO_OPPORTUNITIES
   );
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [briefExpanded, setBriefExpanded] = useState(true);
   const [detailModalOpp, setDetailModalOpp] = useState<OpportunitySuggestion | null>(null);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareModalOpen, setCompareModalOpen] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      requestSeqRef.current += 1;
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!detailModalOpp && !compareModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (compareModalOpen) setCompareModalOpen(false);
+        else setDetailModalOpp(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [detailModalOpp, compareModalOpen]);
+
+  const handleCancelDiscovery = () => {
+    requestSeqRef.current += 1;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    inFlightRef.current = false;
+    setLoading(false);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inFlightRef.current) return;
     setError(null);
     if (form.capitalEGP < 5000) {
       setError('Starting capital must be at least EGP 5,000.');
@@ -79,9 +147,15 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
       return;
     }
 
+    const seq = ++requestSeqRef.current;
+    const controller = new AbortController();
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = controller;
+    inFlightRef.current = true;
     setLoading(true);
     try {
-      const data = await postDiscover(form);
+      const data = await postDiscover(form, { signal: controller.signal });
+      if (seq !== requestSeqRef.current) return;
       setMethodologySummary(
         data.methodologySummary ||
           'Combined your entered constraints with illustrative unit-economics assumptions.'
@@ -89,18 +163,34 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
       setOpportunities(Array.isArray(data.opportunities) ? data.opportunities : []);
       setCompareIds([]);
     } catch (err: unknown) {
+      if (seq !== requestSeqRef.current || isRequestCancelledError(err)) {
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
           : 'Unable to reach Discovery API. Sample benchmark opportunities remain available below.'
       );
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        abortControllerRef.current = null;
+        inFlightRef.current = false;
+        setLoading(false);
+      }
     }
   };
 
   const filteredOpportunities = useMemo(() => {
-    const copy = [...opportunities];
+    const q = searchQuery.trim().toLowerCase();
+    const copy = q
+      ? opportunities.filter(
+          (o) =>
+            o.title.toLowerCase().includes(q) ||
+            o.sector.toLowerCase().includes(q) ||
+            o.concept.toLowerCase().includes(q) ||
+            o.whyItMatches.toLowerCase().includes(q)
+        )
+      : [...opportunities];
     const rankMap = { Low: 1, Moderate: 2, High: 3 };
     if (filterMode === 'online') {
       return copy.filter((o) => o.businessType === 'Online');
@@ -125,7 +215,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
       );
     }
     return copy;
-  }, [opportunities, filterMode]);
+  }, [opportunities, filterMode, searchQuery]);
 
   const toggleCompare = (id: string) => {
     setCompareIds((prev) =>
@@ -136,412 +226,526 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   const comparedList = opportunities.filter((o) => compareIds.includes(o.id));
 
   return (
-    <div className="space-y-7">
-      <header className="space-y-1.5">
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-[#F7F8FC]">
-          AI Opportunity Discovery Engine
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-[#8992AA] max-w-3xl">
-          Match your capital, location, skills, and risk tolerance against realistic business
-          concepts, then send any candidate directly to the Business Builder or Digital Twin.
-        </p>
+    <div className="space-y-6">
+      {/* Editorial Header */}
+      <header className="pb-5 border-b border-[var(--color-border)] flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-1.5 min-w-0 max-w-2xl">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
+            <span className="font-semibold text-[var(--color-analytical)]">
+              AI Sourcing Engine
+            </span>
+            <span>/</span>
+            <span className="font-mono-num">
+              {opportunities.length} {opportunities.length === 1 ? 'Candidate' : 'Candidates'}
+            </span>
+            <StatusBadge tone="accent">{form.city}, {form.country}</StatusBadge>
+          </div>
+          <h1 className="nexora-page-title text-[var(--color-text-primary)]">
+            AI Opportunity Discovery Engine
+          </h1>
+          <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
+            Match your capital ceiling, location, skills, and risk posture against grounded
+            venture candidates, then send any candidate directly to the Builder or Digital Twin.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setBriefExpanded((v) => !v)}
+            aria-expanded={briefExpanded}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>{briefExpanded ? 'Hide Criteria' : 'Edit Criteria'}</span>
+          </Button>
+          {compareIds.length >= 2 && (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setCompareModalOpen(true)}
+            >
+              <GitCompare className="h-3.5 w-3.5" />
+              <span>Compare Selected ({compareIds.length})</span>
+            </Button>
+          )}
+        </div>
       </header>
 
-      {/* Discovery Form */}
-      <form
-        onSubmit={handleSubmit}
-        className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-5"
-      >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <label className="space-y-1 block">
-            <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-              Available Capital (EGP)
-            </span>
-            <input
-              type="number"
-              min={5000}
-              step={1000}
-              value={form.capitalEGP}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, capitalEGP: Number(e.target.value) || 0 }))
-              }
-              className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              required
-            />
-          </label>
+      {/* Discovery Criteria Form */}
+      {briefExpanded && (
+        <LedgerCard className="p-5 sm:p-6">
+          <form onSubmit={handleSubmit} className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--color-border)]">
+              <div className="space-y-0.5">
+                <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                  Sourcing Parameters & Founder Profile
+                </h2>
+                <p className="text-xs text-[var(--color-text-muted)]">
+                  Define financial ceilings, operational appetite, and personal skill alignment.
+                </p>
+              </div>
+              <StatusBadge tone="neutral" className="font-mono-num">
+                Ceiling: {formatEGP(form.capitalEGP)}
+              </StatusBadge>
+            </div>
 
-          <label className="space-y-1 block">
-            <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-              Country
-            </span>
-            <input
-              type="text"
-              value={form.country}
-              onChange={(e) => setForm((p) => ({ ...p, country: e.target.value }))}
-              className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              required
-            />
-          </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="disc-capital"
+                  className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                >
+                  Available Capital (EGP)
+                </label>
+                <InputField
+                  id="disc-capital"
+                  type="number"
+                  min={5000}
+                  step={1000}
+                  value={form.capitalEGP}
+                  onChange={(e) =>
+                    setForm((p) => ({ ...p, capitalEGP: Number(e.target.value) || 0 }))
+                  }
+                  className="font-mono-num"
+                  required
+                />
+              </div>
 
-          <label className="space-y-1 block">
-            <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-              City
-            </span>
-            <input
-              type="text"
-              value={form.city}
-              onChange={(e) => setForm((p) => ({ ...p, city: e.target.value }))}
-              className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              required
-            />
-          </label>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="disc-country"
+                  className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                >
+                  Country
+                </label>
+                <InputField
+                  id="disc-country"
+                  type="text"
+                  value={form.country}
+                  onChange={(e) => setForm((p) => ({ ...p, country: e.target.value }))}
+                  required
+                />
+              </div>
 
-          <label className="space-y-1 block">
-            <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-              Available Hours / Week
-            </span>
-            <input
-              type="number"
-              min={5}
-              max={90}
-              value={form.weeklyHours}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, weeklyHours: Number(e.target.value) || 20 }))
-              }
-              className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              required
-            />
-          </label>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="disc-city"
+                  className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                >
+                  City
+                </label>
+                <InputField
+                  id="disc-city"
+                  type="text"
+                  value={form.city}
+                  onChange={(e) => setForm((p) => ({ ...p, city: e.target.value }))}
+                  required
+                />
+              </div>
 
-          <label className="space-y-1 block">
-            <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-              Preferred Industry
-            </span>
-            <input
-              type="text"
-              value={form.industry}
-              onChange={(e) => setForm((p) => ({ ...p, industry: e.target.value }))}
-              placeholder="e.g. Specialty Coffee, E-Commerce"
-              className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-            />
-          </label>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="disc-hours"
+                  className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                >
+                  Available Hours / Week
+                </label>
+                <InputField
+                  id="disc-hours"
+                  type="number"
+                  min={5}
+                  max={90}
+                  value={form.weeklyHours}
+                  onChange={(e) =>
+                    setForm((p) => ({ ...p, weeklyHours: Number(e.target.value) || 20 }))
+                  }
+                  className="font-mono-num"
+                  required
+                />
+              </div>
 
-          <label className="space-y-1 block">
-            <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-              Risk Tolerance
-            </span>
-            <select
-              value={form.riskTolerance}
-              onChange={(e) =>
-                setForm((p) => ({
-                  ...p,
-                  riskTolerance: e.target.value as OpportunityDiscoveryInput['riskTolerance'],
-                }))
-              }
-              className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-            >
-              <option value="Low">Low Risk</option>
-              <option value="Moderate">Moderate Risk</option>
-              <option value="High">High Growth / Higher Risk</option>
-            </select>
-          </label>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="disc-industry"
+                  className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                >
+                  Preferred Industry
+                </label>
+                <InputField
+                  id="disc-industry"
+                  type="text"
+                  value={form.industry}
+                  onChange={(e) => setForm((p) => ({ ...p, industry: e.target.value }))}
+                  placeholder="e.g. Specialty Coffee, E-Commerce"
+                />
+              </div>
 
-          <label className="space-y-1 block">
-            <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-              Business Type
-            </span>
-            <select
-              value={form.businessType}
-              onChange={(e) =>
-                setForm((p) => ({
-                  ...p,
-                  businessType: e.target.value as BusinessType,
-                }))
-              }
-              className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-            >
-              <option value="Online">Online</option>
-              <option value="Physical">Physical</option>
-              <option value="Hybrid">Hybrid</option>
-            </select>
-          </label>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="disc-risk"
+                  className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                >
+                  Risk Tolerance
+                </label>
+                <SelectField
+                  id="disc-risk"
+                  value={form.riskTolerance}
+                  onChange={(e) =>
+                    setForm((p) => ({
+                      ...p,
+                      riskTolerance: e.target.value as OpportunityDiscoveryInput['riskTolerance'],
+                    }))
+                  }
+                >
+                  <option value="Low">Low Risk</option>
+                  <option value="Moderate">Moderate Risk</option>
+                  <option value="High">High Growth / Higher Risk</option>
+                </SelectField>
+              </div>
 
-          <label className="space-y-1 block">
-            <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-              Business Goal Horizon
-            </span>
-            <select
-              value={form.goalHorizon}
-              onChange={(e) =>
-                setForm((p) => ({
-                  ...p,
-                  goalHorizon: e.target.value as OpportunityDiscoveryInput['goalHorizon'],
-                }))
-              }
-              className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-            >
-              <option value="Short-term">Short-term Cashflow</option>
-              <option value="Long-term">Long-term Scalable Brand</option>
-            </select>
-          </label>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="disc-type"
+                  className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                >
+                  Business Type
+                </label>
+                <SelectField
+                  id="disc-type"
+                  value={form.businessType}
+                  onChange={(e) =>
+                    setForm((p) => ({
+                      ...p,
+                      businessType: e.target.value as BusinessType,
+                    }))
+                  }
+                >
+                  <option value="Online">Online</option>
+                  <option value="Physical">Physical</option>
+                  <option value="Hybrid">Hybrid</option>
+                </SelectField>
+              </div>
 
-          <label className="space-y-1 block sm:col-span-2">
-            <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-              Skills & Experience
-            </span>
-            <input
-              type="text"
-              value={form.skills}
-              onChange={(e) => setForm((p) => ({ ...p, skills: e.target.value }))}
-              className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              required
-            />
-          </label>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="disc-horizon"
+                  className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                >
+                  Business Goal Horizon
+                </label>
+                <SelectField
+                  id="disc-horizon"
+                  value={form.goalHorizon}
+                  onChange={(e) =>
+                    setForm((p) => ({
+                      ...p,
+                      goalHorizon: e.target.value as OpportunityDiscoveryInput['goalHorizon'],
+                    }))
+                  }
+                >
+                  <option value="Short-term">Short-term Cashflow</option>
+                  <option value="Long-term">Long-term Scalable Brand</option>
+                </SelectField>
+              </div>
+            </div>
 
-          <label className="space-y-1 block sm:col-span-2">
-            <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-              Business Interests
-            </span>
-            <input
-              type="text"
-              value={form.interests}
-              onChange={(e) => setForm((p) => ({ ...p, interests: e.target.value }))}
-              className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              required
-            />
-          </label>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-[var(--color-border)]">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="disc-skills"
+                  className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                >
+                  Skills & Experience
+                </label>
+                <InputField
+                  id="disc-skills"
+                  type="text"
+                  value={form.skills}
+                  onChange={(e) => setForm((p) => ({ ...p, skills: e.target.value }))}
+                  required
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="disc-interests"
+                  className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                >
+                  Business Interests
+                </label>
+                <InputField
+                  id="disc-interests"
+                  type="text"
+                  value={form.interests}
+                  onChange={(e) => setForm((p) => ({ ...p, interests: e.target.value }))}
+                  required
+                />
+              </div>
+            </div>
+
+            {error && <ErrorBanner title="Discovery Request Error" message={error} />}
+
+            <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-[var(--color-border)]">
+              <p className="text-xs text-[var(--color-text-muted)]">
+                Distinguishes user-entered inputs from illustrative assumptions—never fabricated market data.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {loading && (
+                  <Button variant="danger" onClick={handleCancelDiscovery}>
+                    Cancel
+                  </Button>
+                )}
+                <Button type="submit" variant="primary" disabled={loading}>
+                  {loading ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Generating Opportunities...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Compass className="h-4 w-4" />
+                      <span>Discover Opportunities</span>
+                    </>
+                  )}
+                </Button>
+              </div>
+            </div>
+          </form>
+        </LedgerCard>
+      )}
+
+      {/* Search & Filter Hierarchy */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="w-full xl:w-72 shrink-0">
+          <SearchInput
+            id="discover-search"
+            name="discoverSearch"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter opportunities by title or sector..."
+            aria-label="Filter discovered opportunities"
+          />
         </div>
 
-        {error && (
-          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 flex items-start gap-2 text-xs text-rose-500 dark:text-rose-300">
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-200 dark:border-[#242B4D]">
-          <p className="text-xs text-slate-500 dark:text-[#8992AA]">
-            Distinguishes user-entered inputs from illustrative assumptions—never fabricated market data.
-          </p>
-          <button
-            type="submit"
-            disabled={loading}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-gradient-to-r from-[#7957FF] to-[#35D8F2] hover:opacity-95 disabled:opacity-60 text-white text-xs font-semibold transition-all whitespace-nowrap shrink-0"
-          >
-            {loading ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Generating Opportunities...</span>
-              </>
-            ) : (
-              <>
-                <Compass className="h-4 w-4" />
-                <span>DISCOVER OPPORTUNITIES</span>
-              </>
-            )}
-          </button>
-        </div>
-      </form>
-
-      {/* Filter Toolbar & Compare Trigger */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-[#10152B] border border-slate-200 dark:border-[#242B4D]">
-          {(
-            [
-              { id: 'all', label: 'All Results' },
-              { id: 'lowest-capital', label: 'Lowest Initial Capital' },
-              { id: 'lowest-complexity', label: 'Lowest Complexity' },
-              { id: 'highest-profit', label: 'Highest Modeled Profit' },
-              { id: 'lowest-risk', label: 'Lowest Modeled Risk' },
-              { id: 'online', label: 'Online' },
-              { id: 'physical', label: 'Physical' },
-            ] as const
-          ).map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setFilterMode(f.id)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                filterMode === f.id
-                  ? 'bg-[#7957FF] text-white'
-                  : 'text-slate-600 dark:text-[#8992AA] hover:text-slate-900 dark:hover:text-white'
-              }`}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <SegmentedControl
+            options={FILTER_OPTIONS}
+            value={filterMode}
+            onChange={setFilterMode}
+            ariaLabel="Sort and filter opportunities"
+            size="xs"
+            variant="accent"
+          />
+          {compareIds.length >= 2 && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setCompareModalOpen(true)}
             >
-              {f.label}
-            </button>
-          ))}
+              <GitCompare className="h-3.5 w-3.5 text-[var(--color-analytical)]" />
+              <span>Compare ({compareIds.length})</span>
+            </Button>
+          )}
         </div>
-
-        {compareIds.length >= 2 && (
-          <button
-            type="button"
-            onClick={() => setCompareModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#35D8F2]/15 border border-[#35D8F2]/40 text-sky-700 dark:text-[#35D8F2] text-xs font-semibold whitespace-nowrap"
-          >
-            <GitCompare className="h-3.5 w-3.5" />
-            <span>Compare Selected ({compareIds.length})</span>
-          </button>
-        )}
       </div>
 
-      {/* Methodology Note */}
-      <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-slate-50 dark:bg-[#141A35] p-4 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
-        <Info className="h-4 w-4 text-[#35D8F2] shrink-0 mt-0.5" />
+      {/* Methodology & Grounding Notice */}
+      <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] border-l-2 border-l-[var(--color-analytical)] bg-[var(--color-surface-secondary)] px-4 py-3 flex items-start gap-2.5 text-xs text-[var(--color-text-secondary)] leading-relaxed">
+        <Info className="h-4 w-4 text-[var(--color-analytical)] shrink-0 mt-0.5" />
         <span>{methodologySummary}</span>
       </div>
 
       {/* Loading Skeletons */}
       {loading && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div
+          aria-busy="true"
+          aria-label="Generating discovery candidates"
+          className="grid grid-cols-1 lg:grid-cols-2 gap-5"
+        >
           {[1, 2, 3, 4].map((n) => (
-            <div
-              key={n}
-              className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4 animate-pulse"
-            >
-              <div className="h-5 w-2/3 rounded bg-slate-200 dark:bg-[#1B2246]" />
-              <div className="h-4 w-full rounded bg-slate-200 dark:bg-[#1B2246]" />
-              <div className="h-24 w-full rounded bg-slate-100 dark:bg-[#141A35]" />
-            </div>
+            <LedgerCard key={n} className="p-6 space-y-4 animate-pulse">
+              <div className="flex justify-between gap-4">
+                <div className="h-4 w-32 rounded bg-[var(--color-surface-secondary)]" />
+                <div className="h-4 w-24 rounded bg-[var(--color-surface-secondary)]" />
+              </div>
+              <div className="h-5 w-3/4 rounded bg-[var(--color-surface-secondary)]" />
+              <div className="h-12 w-full rounded bg-[var(--color-surface-secondary)]" />
+              <div className="h-20 w-full rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)]" />
+            </LedgerCard>
           ))}
         </div>
       )}
 
       {/* Results Grid */}
       {!loading && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {filteredOpportunities.length === 0 ? (
-            <div className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-10 text-center space-y-2">
-              <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                No opportunities match this filter
-              </p>
-              <p className="text-xs text-slate-500 dark:text-[#8992AA]">
-                Switch back to &quot;All Results&quot; or run a new AI Discovery search.
-              </p>
+            <div className="lg:col-span-2">
+              <EmptyState
+                icon={<Compass className="h-5 w-5" />}
+                title="No opportunities match this filter"
+                description="Reset the filter criteria or run a fresh AI Discovery query with broader constraints."
+                action={
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setFilterMode('all');
+                      setSearchQuery('');
+                    }}
+                  >
+                    Reset Filters
+                  </Button>
+                }
+              />
             </div>
           ) : (
             filteredOpportunities.map((opp) => {
               const isSelectedForCompare = compareIds.includes(opp.id);
               return (
-                <article
+                <LedgerCard
                   key={opp.id}
-                  className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 flex flex-col justify-between space-y-5"
+                  variant={isSelectedForCompare ? 'elevated' : 'default'}
+                  className={`p-5 sm:p-6 flex flex-col justify-between gap-5 ${
+                    isSelectedForCompare ? 'border-[var(--color-accent)]' : ''
+                  }`}
                 >
                   <div className="space-y-4">
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-[#8992AA]">
-                        <span>
+                    {/* Metadata & Semantic Badges */}
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-[var(--color-text-muted)]">
                           {opp.sector} · {opp.businessType}
                         </span>
-                        <span className="font-medium text-slate-700 dark:text-[#B6A6FF]">
-                          Risk: {opp.modeledRiskLevel} · Complexity: {opp.operationalComplexity}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge tone={RISK_TONE[opp.modeledRiskLevel]}>
+                            {opp.modeledRiskLevel} Risk
+                          </StatusBadge>
+                          <StatusBadge tone={COMPLEXITY_TONE[opp.operationalComplexity]}>
+                            {opp.operationalComplexity} Complexity
+                          </StatusBadge>
+                        </div>
                       </div>
-                      <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                      <h2 className="text-lg font-bold text-[var(--color-text-primary)] leading-snug">
                         {opp.title}
                       </h2>
-                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <p className="text-xs sm:text-sm text-[var(--color-text-secondary)] leading-relaxed">
                         {opp.concept}
                       </p>
                     </div>
 
-                    <div className="text-xs space-y-1 pt-3 border-t border-slate-100 dark:border-[#242B4D]">
-                      <p className="font-semibold text-[#7957FF] dark:text-[#35D8F2]">
-                        Why it matches your profile
-                      </p>
-                      <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                        {opp.whyItMatches}
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-100 dark:border-[#242B4D] text-xs">
+                    {/* Key Metrics Ledger Band (Distinct from Narrative) */}
+                    <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                       <div>
-                        <p className="text-slate-400">Initial Investment</p>
-                        <p className="mt-0.5 font-mono-num font-semibold text-slate-900 dark:text-white">
+                        <p className="nexora-label">Initial Outlay</p>
+                        <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-text-primary)]">
                           {formatEGP(opp.estimatedStartupCapital)}
                         </p>
                       </div>
                       <div>
-                        <p className="text-slate-400">Monthly Op. Cost</p>
-                        <p className="mt-0.5 font-mono-num font-semibold text-slate-900 dark:text-white">
+                        <p className="nexora-label">Op. Cost / mo</p>
+                        <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-text-primary)]">
                           {formatEGP(opp.estimatedMonthlyOperatingCost)}
                         </p>
                       </div>
                       <div>
-                        <p className="text-slate-400">Modeled Profit</p>
-                        <p className="mt-0.5 font-mono-num font-semibold text-[#31C48D]">
+                        <p className="nexora-label">Modeled Profit</p>
+                        <p
+                          className={`mt-0.5 font-mono-num font-semibold ${
+                            opp.modeledMonthlyProfit >= 0
+                              ? 'text-[var(--color-positive)]'
+                              : 'text-[var(--color-danger)]'
+                          }`}
+                        >
                           {formatEGP(opp.modeledMonthlyProfit)}
                         </p>
                       </div>
                       <div>
-                        <p className="text-slate-400">Competition</p>
-                        <p className="mt-0.5 font-semibold text-slate-700 dark:text-slate-200">
+                        <p className="nexora-label">Competition</p>
+                        <p className="mt-0.5 font-semibold text-[var(--color-text-primary)]">
                           {opp.competitionLevel}
                         </p>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-100 dark:border-[#242B4D] text-xs">
+                    {/* Narrative Match Rationale */}
+                    <div className="text-xs space-y-1">
+                      <p className="font-semibold text-[var(--color-accent)]">
+                        Why it matches your profile
+                      </p>
+                      <p className="text-[var(--color-text-secondary)] leading-relaxed">
+                        {opp.whyItMatches}
+                      </p>
+                    </div>
+
+                    {/* Risks & Resources */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-[var(--color-border)] text-xs">
                       <div>
-                        <p className="font-semibold text-amber-600 dark:text-[#F6B94A] mb-1">
+                        <p className="font-semibold text-[var(--color-warning)] mb-1">
                           Main Risks
                         </p>
-                        <ul className="list-disc list-inside space-y-0.5 text-slate-600 dark:text-slate-300">
+                        <ul className="list-disc list-inside space-y-0.5 text-[var(--color-text-secondary)] leading-relaxed">
                           {opp.mainRisks.slice(0, 2).map((r, i) => (
                             <li key={i}>{r}</li>
                           ))}
                         </ul>
                       </div>
                       <div>
-                        <p className="font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                        <p className="font-semibold text-[var(--color-text-primary)] mb-1">
                           Required Resources
                         </p>
-                        <p className="text-slate-600 dark:text-[#8992AA] leading-relaxed">
+                        <p className="text-[var(--color-text-muted)] leading-relaxed">
                           {opp.requiredResources.join(' · ')}
                         </p>
                       </div>
                     </div>
                   </div>
 
-                  {/* 4 Action Buttons */}
-                  <div className="pt-4 border-t border-slate-100 dark:border-[#242B4D] flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setDetailModalOpp(opp)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-[#242B4D] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#141A35]"
-                    >
-                      <Eye className="h-3.5 w-3.5" />
-                      <span>View Full Analysis</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onAddToProjects(opp, form.capitalEGP)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-[#242B4D] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#141A35]"
-                    >
-                      <PlusCircle className="h-3.5 w-3.5 text-[#31C48D]" />
-                      <span>Add to My Projects</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => toggleCompare(opp.id)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors ${
-                        isSelectedForCompare
-                          ? 'bg-[#35D8F2]/15 border-[#35D8F2]/50 text-sky-700 dark:text-[#35D8F2]'
-                          : 'border-slate-300 dark:border-[#242B4D] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#141A35]'
-                      }`}
-                    >
-                      <GitCompare className="h-3.5 w-3.5" />
-                      <span>{isSelectedForCompare ? 'Selected' : 'Compare Opportunity'}</span>
-                    </button>
-                    <button
-                      type="button"
+                  {/* Card Footer Actions */}
+                  <div className="pt-3.5 border-t border-[var(--color-border)] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setDetailModalOpp(opp)}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>View Full Analysis</span>
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => onAddToProjects(opp, form.capitalEGP)}
+                      >
+                        <PlusCircle className="h-3.5 w-3.5 text-[var(--color-positive)]" />
+                        <span>Add to My Projects</span>
+                      </Button>
+                      <Button
+                        variant={isSelectedForCompare ? 'secondary' : 'ghost'}
+                        size="sm"
+                        onClick={() => toggleCompare(opp.id)}
+                        className={
+                          isSelectedForCompare
+                            ? 'border-[var(--color-analytical)] text-[var(--color-analytical)] bg-[var(--color-analytical-subtle)]'
+                            : ''
+                        }
+                      >
+                        <GitCompare className="h-3.5 w-3.5" />
+                        <span>{isSelectedForCompare ? 'Selected' : 'Compare'}</span>
+                      </Button>
+                    </div>
+
+                    <Button
+                      variant="primary"
+                      size="sm"
                       onClick={() => onBuildBusiness(opp, form.capitalEGP)}
-                      className="ml-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#7957FF] hover:bg-[#6642F0] text-white text-xs font-semibold transition-colors"
                     >
                       <Wand2 className="h-3.5 w-3.5" />
                       <span>Build This Business</span>
-                    </button>
+                    </Button>
                   </div>
-                </article>
+                </LedgerCard>
               );
             })
           )}
@@ -550,156 +754,232 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
       {/* Full Analysis Modal */}
       {detailModalOpp && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs">
-          <div className="w-full max-w-2xl rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-5 shadow-2xl max-h-[88vh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-4 pb-3 border-b border-slate-200 dark:border-[#242B4D]">
-              <div>
-                <p className="text-xs text-[#7957FF] dark:text-[#35D8F2] font-medium">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="discover-detail-title"
+          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4 bg-black/60"
+          onClick={() => setDetailModalOpp(null)}
+        >
+          <LedgerCard
+            variant="elevated"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl p-6 space-y-5 max-h-[88vh] overflow-y-auto shadow-[var(--shadow-modal)]"
+          >
+            <div className="flex items-start justify-between gap-4 pb-3 border-b border-[var(--color-border)]">
+              <div className="space-y-1 min-w-0">
+                <p className="text-xs font-semibold text-[var(--color-analytical)]">
                   {detailModalOpp.sector} · {detailModalOpp.businessType}
                 </p>
-                <h2 className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">
+                <h2
+                  id="discover-detail-title"
+                  className="text-lg font-bold text-[var(--color-text-primary)]"
+                >
                   {detailModalOpp.title}
                 </h2>
               </div>
-              <button
-                type="button"
+              <IconButton
                 onClick={() => setDetailModalOpp(null)}
-                className="text-slate-400 hover:text-slate-800 dark:hover:text-white"
+                aria-label="Close full analysis modal"
               >
                 <X className="h-4 w-4" />
-              </button>
+              </IconButton>
             </div>
 
-            <div className="space-y-3 text-xs text-slate-600 dark:text-slate-300">
-              <p className="leading-relaxed">{detailModalOpp.concept}</p>
-              <p>
-                <strong className="text-slate-900 dark:text-white">Match Reason:</strong>{' '}
-                {detailModalOpp.whyItMatches}
-              </p>
-              <p>
-                <strong className="text-slate-900 dark:text-white">Potential Profit Range:</strong>{' '}
-                {detailModalOpp.potentialProfitRange}
-              </p>
-              <p>
-                <strong className="text-slate-900 dark:text-white">Revenue Rationale:</strong>{' '}
-                {detailModalOpp.revenueAssumptions.rationale}
-              </p>
-              <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D] space-y-1">
-                <p className="font-semibold text-slate-900 dark:text-white">
-                  Data Limitations & Source Note
+            <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div>
+                <p className="nexora-label">Initial Outlay</p>
+                <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-text-primary)]">
+                  {formatEGP(detailModalOpp.estimatedStartupCapital)}
                 </p>
-                <p>{detailModalOpp.assumptionsDisclaimer}</p>
-                <p className="text-slate-500 dark:text-[#8992AA]">{detailModalOpp.dataSourcesNote}</p>
+              </div>
+              <div>
+                <p className="nexora-label">Op. Cost / mo</p>
+                <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-text-primary)]">
+                  {formatEGP(detailModalOpp.estimatedMonthlyOperatingCost)}
+                </p>
+              </div>
+              <div>
+                <p className="nexora-label">Modeled Profit</p>
+                <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-positive)]">
+                  {formatEGP(detailModalOpp.modeledMonthlyProfit)}
+                </p>
+              </div>
+              <div>
+                <p className="nexora-label">Risk / Complexity</p>
+                <p className="mt-0.5 font-semibold text-[var(--color-text-primary)]">
+                  {detailModalOpp.modeledRiskLevel} / {detailModalOpp.operationalComplexity}
+                </p>
               </div>
             </div>
 
-            <div className="flex justify-end gap-2.5 pt-2">
-              <button
-                type="button"
+            <div className="space-y-3 text-xs text-[var(--color-text-secondary)] leading-relaxed">
+              <p>{detailModalOpp.concept}</p>
+              <p>
+                <strong className="text-[var(--color-text-primary)]">Match Reason:</strong>{' '}
+                {detailModalOpp.whyItMatches}
+              </p>
+              <p>
+                <strong className="text-[var(--color-text-primary)]">Potential Profit Range:</strong>{' '}
+                {detailModalOpp.potentialProfitRange}
+              </p>
+              <p>
+                <strong className="text-[var(--color-text-primary)]">Revenue Rationale:</strong>{' '}
+                {detailModalOpp.revenueAssumptions.rationale}
+              </p>
+              <div className="p-3.5 rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] space-y-1">
+                <p className="font-semibold text-[var(--color-text-primary)]">
+                  Data Limitations & Source Note
+                </p>
+                <p>{detailModalOpp.assumptionsDisclaimer}</p>
+                <p className="text-[var(--color-text-muted)]">{detailModalOpp.dataSourcesNote}</p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-[var(--color-border)]">
+              <Button variant="secondary" size="sm" onClick={() => setDetailModalOpp(null)}>
+                Close
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
                 onClick={() => {
                   onBuildBusiness(detailModalOpp, form.capitalEGP);
                   setDetailModalOpp(null);
                 }}
-                className="px-4 py-2 rounded-lg bg-[#7957FF] hover:bg-[#6642F0] text-white text-xs font-semibold"
               >
-                Build This Business
-              </button>
+                <Wand2 className="h-3.5 w-3.5" />
+                <span>Build This Business</span>
+              </Button>
             </div>
-          </div>
+          </LedgerCard>
         </div>
       )}
 
       {/* Side-by-Side Opportunity Comparison Modal */}
       {compareModalOpen && comparedList.length >= 2 && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs">
-          <div className="w-full max-w-4xl rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-4 shadow-2xl max-h-[88vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-[#242B4D]">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="discover-compare-title"
+          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4 bg-black/60"
+          onClick={() => setCompareModalOpen(false)}
+        >
+          <LedgerCard
+            variant="elevated"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl p-6 space-y-4 max-h-[88vh] overflow-y-auto shadow-[var(--shadow-modal)]"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--color-border)]">
+              <h2
+                id="discover-compare-title"
+                className="text-base font-bold text-[var(--color-text-primary)]"
+              >
                 Side-by-Side Opportunity Comparison
               </h2>
-              <button
-                type="button"
+              <IconButton
                 onClick={() => setCompareModalOpen(false)}
-                className="text-slate-400 hover:text-slate-800 dark:hover:text-white"
+                aria-label="Close comparison dialog"
               >
                 <X className="h-4 w-4" />
-              </button>
+              </IconButton>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
+              <table className="w-full min-w-[520px] text-left border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-slate-200 dark:border-[#242B4D] text-slate-500 dark:text-[#8992AA]">
-                    <th className="py-2 pr-4">Dimension</th>
+                  <tr className="border-b border-[var(--color-border)] text-[var(--color-text-muted)]">
+                    <th className="py-2 pr-4 font-semibold">Dimension</th>
                     {comparedList.map((o) => (
-                      <th key={o.id} className="py-2 px-3 font-semibold text-slate-900 dark:text-white">
+                      <th
+                        key={o.id}
+                        className="py-2 px-3 font-semibold text-[var(--color-text-primary)]"
+                      >
                         {o.title}
                       </th>
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-[#242B4D]">
+                <tbody className="divide-y divide-[var(--color-border)]">
                   <tr>
-                    <td className="py-2.5 pr-4 text-slate-500">Type</td>
+                    <td className="py-2.5 pr-4 text-[var(--color-text-muted)]">Type</td>
                     {comparedList.map((o) => (
-                      <td key={o.id} className="py-2.5 px-3">{o.businessType}</td>
+                      <td key={o.id} className="py-2.5 px-3 text-[var(--color-text-primary)]">
+                        {o.businessType}
+                      </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="py-2.5 pr-4 text-slate-500">Initial Investment</td>
+                    <td className="py-2.5 pr-4 text-[var(--color-text-muted)]">
+                      Initial Investment
+                    </td>
                     {comparedList.map((o) => (
-                      <td key={o.id} className="py-2.5 px-3 font-mono-num">
+                      <td
+                        key={o.id}
+                        className="py-2.5 px-3 font-mono-num text-[var(--color-text-primary)]"
+                      >
                         {formatEGP(o.estimatedStartupCapital)}
                       </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="py-2.5 pr-4 text-slate-500">Monthly Operating Cost</td>
+                    <td className="py-2.5 pr-4 text-[var(--color-text-muted)]">
+                      Monthly Operating Cost
+                    </td>
                     {comparedList.map((o) => (
-                      <td key={o.id} className="py-2.5 px-3 font-mono-num">
+                      <td
+                        key={o.id}
+                        className="py-2.5 px-3 font-mono-num text-[var(--color-text-primary)]"
+                      >
                         {formatEGP(o.estimatedMonthlyOperatingCost)}
                       </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="py-2.5 pr-4 text-slate-500">Modeled Monthly Profit</td>
+                    <td className="py-2.5 pr-4 text-[var(--color-text-muted)]">
+                      Modeled Monthly Profit
+                    </td>
                     {comparedList.map((o) => (
-                      <td key={o.id} className="py-2.5 px-3 font-mono-num text-[#31C48D] font-semibold">
+                      <td
+                        key={o.id}
+                        className="py-2.5 px-3 font-mono-num text-[var(--color-positive)] font-semibold"
+                      >
                         {formatEGP(o.modeledMonthlyProfit)}
                       </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="py-2.5 pr-4 text-slate-500">Complexity / Risk</td>
+                    <td className="py-2.5 pr-4 text-[var(--color-text-muted)]">
+                      Complexity / Risk
+                    </td>
                     {comparedList.map((o) => (
-                      <td key={o.id} className="py-2.5 px-3">
+                      <td key={o.id} className="py-2.5 px-3 text-[var(--color-text-secondary)]">
                         {o.operationalComplexity} / {o.modeledRiskLevel}
                       </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="py-2.5 pr-4 text-slate-500">Action</td>
+                    <td className="py-2.5 pr-4 text-[var(--color-text-muted)]">Action</td>
                     {comparedList.map((o) => (
                       <td key={o.id} className="py-2.5 px-3">
-                        <button
-                          type="button"
+                        <Button
+                          variant="primary"
+                          size="sm"
                           onClick={() => {
                             onBuildBusiness(o, form.capitalEGP);
                             setCompareModalOpen(false);
                           }}
-                          className="text-[#7957FF] dark:text-[#35D8F2] font-semibold hover:underline"
                         >
                           Build This Business →
-                        </button>
+                        </Button>
                       </td>
                     ))}
                   </tr>
                 </tbody>
               </table>
             </div>
-          </div>
+          </LedgerCard>
         </div>
       )}
     </div>
   );
 };
-

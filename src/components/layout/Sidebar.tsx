@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   LayoutDashboard,
   Compass,
@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type { FounderSettings, NavSection } from '../../types/nexora';
+import { NexoraBrandMark, StatusBadge } from '../common/UiPrimitives';
 
 interface SidebarProps {
   activeSection: NavSection;
@@ -36,20 +37,30 @@ interface SidebarProps {
 export const SIDEBAR_NAV_ITEMS: Array<{
   id: NavSection;
   label: string;
+  group: 'workspace' | 'intelligence' | 'execution';
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'discover', label: 'Discover Opportunities', icon: Compass },
-  { id: 'businesses', label: 'My Businesses', icon: Briefcase },
-  { id: 'builder', label: 'Business Builder', icon: Wand2 },
-  { id: 'financials', label: 'Financial Intelligence', icon: Landmark },
-  { id: 'simulator', label: 'Digital Twin Simulator', icon: Cpu },
-  { id: 'market', label: 'Market Simulator', icon: Globe2 },
-  { id: 'risk', label: 'Risk Analysis', icon: ShieldAlert },
-  { id: 'advisor', label: 'AI Business Advisor', icon: Bot },
-  { id: 'reports', label: 'Reports & Insights', icon: FileBarChart2 },
-  { id: 'growth', label: 'Growth Hub', icon: TrendingUp },
-  { id: 'settings', label: 'Settings', icon: Settings },
+  { id: 'overview', label: 'Overview', group: 'workspace', icon: LayoutDashboard },
+  { id: 'discover', label: 'Discover Opportunities', group: 'workspace', icon: Compass },
+  { id: 'businesses', label: 'My Businesses', group: 'workspace', icon: Briefcase },
+  { id: 'builder', label: 'Business Builder', group: 'workspace', icon: Wand2 },
+  { id: 'financials', label: 'Financial Intelligence', group: 'intelligence', icon: Landmark },
+  { id: 'simulator', label: 'Digital Twin Simulator', group: 'intelligence', icon: Cpu },
+  { id: 'market', label: 'Market Simulator', group: 'intelligence', icon: Globe2 },
+  { id: 'risk', label: 'Risk Analysis', group: 'intelligence', icon: ShieldAlert },
+  { id: 'advisor', label: 'AI Business Advisor', group: 'intelligence', icon: Bot },
+  { id: 'reports', label: 'Reports & Insights', group: 'execution', icon: FileBarChart2 },
+  { id: 'growth', label: 'Growth Hub', group: 'execution', icon: TrendingUp },
+  { id: 'settings', label: 'Settings', group: 'execution', icon: Settings },
+];
+
+const NAV_GROUPS: Array<{
+  id: 'workspace' | 'intelligence' | 'execution';
+  label: string;
+}> = [
+  { id: 'workspace', label: 'Workspace' },
+  { id: 'intelligence', label: 'Intelligence' },
+  { id: 'execution', label: 'Briefings & System' },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -65,29 +76,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
   notificationCount,
   onOpenNotifications,
 }) => {
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseMobile();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileOpen, onCloseMobile]);
+
   const renderSidebarBody = (isMobile: boolean) => {
     const isMini = !isMobile && collapsed;
 
     return (
-      <div className="flex h-full flex-col justify-between bg-white dark:bg-[#0D1226] border-r border-slate-200 dark:border-[#242B4D] px-3 py-4 transition-colors">
+      <div
+        className={`flex h-full flex-col justify-between bg-[var(--color-surface-primary)] border-r border-[var(--color-border)] px-3 py-3.5 ${
+          isMobile ? 'safe-pt safe-pb' : ''
+        }`}
+      >
         <div className="space-y-4 overflow-y-auto pr-0.5">
-          {/* Logo & Collapse Toggle */}
-          <div className="flex items-center justify-between px-1.5">
+          {/* Brand Header */}
+          <div className="flex items-center justify-between px-1">
             <button
               type="button"
               onClick={() => {
                 onSelect('overview');
                 onCloseMobile();
               }}
-              className="flex items-center gap-2.5 text-left focus-visible:outline-none rounded-md"
+              className="flex items-center gap-2.5 text-left rounded-[var(--radius-sm)] cursor-pointer"
             >
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-[#7957FF] to-[#35D8F2] text-white font-display font-bold text-sm shadow-sm shrink-0">
-                N
-              </span>
+              <NexoraBrandMark className="h-8 w-8" />
               {!isMini && (
-                <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-[#F7F8FC] whitespace-nowrap">
-                  NEXORA
-                </span>
+                <div className="leading-none">
+                  <span className="font-display text-base font-bold tracking-tight text-[var(--color-text-primary)] block">
+                    NEXORA
+                  </span>
+                  <span className="text-[10px] font-medium text-[var(--color-text-muted)] tracking-wide">
+                    VENTURE LEDGER
+                  </span>
+                </div>
               )}
             </button>
 
@@ -96,9 +123,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={onCloseMobile}
                 aria-label="Close navigation menu"
-                className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white rounded-md"
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-surface-secondary)] rounded-[var(--radius-md)] cursor-pointer"
               >
-                <X className="h-5 w-5" />
+                <X className="h-4 w-4" />
               </button>
             ) : (
               <button
@@ -106,7 +133,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onClick={onToggleCollapse}
                 aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
                 title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-                className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-[#8992AA] dark:hover:text-white rounded-md transition-colors"
+                className="min-h-[34px] min-w-[34px] flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-surface-secondary)] rounded-[var(--radius-md)] transition-colors cursor-pointer"
               >
                 {collapsed ? (
                   <PanelLeftOpen className="h-4 w-4" />
@@ -117,66 +144,81 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
 
-          {/* Active Venture Summary */}
+          {/* Active Venture Context */}
           {!isMini && (
-            <div className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D]">
+            <div className="px-2.5 py-2 rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)]">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-500 dark:text-[#8992AA]">
+                <span className="text-[11px] font-medium text-[var(--color-text-muted)]">
                   Active Model
                 </span>
-                {isHypotheticalDemo && (
-                  <span className="text-[10px] font-medium text-[#7957FF] dark:text-[#35D8F2]">
-                    Demo Mode
-                  </span>
-                )}
+                {isHypotheticalDemo && <StatusBadge tone="analytical">Demo</StatusBadge>}
               </div>
-              <p className="mt-0.5 text-xs font-semibold text-slate-900 dark:text-[#F7F8FC] truncate">
+              <p className="mt-0.5 text-xs font-semibold text-[var(--color-text-primary)] truncate">
                 {activePlanName}
               </p>
             </div>
           )}
 
-          {/* 12 Navigation Items */}
-          <nav aria-label="Primary Navigation" className="space-y-0.5">
-            {SIDEBAR_NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeSection === item.id;
+          {/* Grouped 12 Navigation Items */}
+          <nav aria-label="Primary Navigation" className="space-y-3.5">
+            {NAV_GROUPS.map((grp) => {
+              const items = SIDEBAR_NAV_ITEMS.filter((i) => i.group === grp.id);
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  title={isMini ? item.label : undefined}
-                  onClick={() => {
-                    onSelect(item.id);
-                    onCloseMobile();
-                  }}
-                  className={`w-full flex items-center ${
-                    isMini ? 'justify-center px-2' : 'gap-2.5 px-2.5'
-                  } py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7957FF] ${
-                    isActive
-                      ? 'bg-[#7957FF]/12 dark:bg-gradient-to-r dark:from-[#7957FF]/22 dark:to-[#35D8F2]/10 text-[#7957FF] dark:text-[#F7F8FC] border border-[#7957FF]/35'
-                      : 'text-slate-600 dark:text-[#8992AA] hover:text-slate-900 dark:hover:text-[#F7F8FC] hover:bg-slate-100 dark:hover:bg-[#161D3B] border border-transparent'
-                  }`}
-                >
-                  <Icon
-                    className={`h-4 w-4 shrink-0 ${
-                      isActive
-                        ? 'text-[#7957FF] dark:text-[#35D8F2]'
-                        : 'text-slate-400 dark:text-[#8992AA]'
-                    }`}
-                  />
-                  {!isMini && <span className="truncate">{item.label}</span>}
-                </button>
+                <div key={grp.id} className="space-y-0.5">
+                  {!isMini && (
+                    <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
+                      {grp.label}
+                    </p>
+                  )}
+                  {items.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeSection === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={isMini ? item.label : undefined}
+                        aria-current={isActive ? 'page' : undefined}
+                        onClick={() => {
+                          onSelect(item.id);
+                          onCloseMobile();
+                        }}
+                        className={`relative w-full flex items-center min-h-[38px] ${
+                          isMini ? 'justify-center px-2' : 'gap-2.5 px-2.5'
+                        } py-1.5 rounded-[var(--radius-md)] text-[13px] transition-colors whitespace-nowrap cursor-pointer ${
+                          isActive
+                            ? 'bg-[var(--color-accent-subtle)] text-[var(--color-text-primary)] font-semibold'
+                            : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-surface-secondary)] font-medium'
+                        }`}
+                      >
+                        {isActive && !isMini && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-[var(--color-accent)]"
+                          />
+                        )}
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${
+                            isActive
+                              ? 'text-[var(--color-accent)]'
+                              : 'text-[var(--color-text-muted)]'
+                          }`}
+                        />
+                        {!isMini && <span className="truncate">{item.label}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
               );
             })}
           </nav>
         </div>
 
-        {/* User Profile & Notification Footer */}
-        <div className="pt-3 border-t border-slate-200 dark:border-[#242B4D] space-y-2">
+        {/* Founder Profile & Notification Footer */}
+        <div className="pt-3 border-t border-[var(--color-border)]">
           <div
             className={`flex items-center ${
-              isMini ? 'justify-center' : 'justify-between gap-2 px-1.5'
+              isMini ? 'justify-center' : 'justify-between gap-2 px-1'
             }`}
           >
             <button
@@ -185,18 +227,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onSelect('settings');
                 onCloseMobile();
               }}
-              className="flex items-center gap-2.5 min-w-0 text-left group"
+              className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
               title="Open Profile & Settings"
             >
-              <span className="h-8 w-8 rounded-lg bg-gradient-to-br from-[#1B1D45] to-[#7957FF] text-white text-xs font-bold flex items-center justify-center shrink-0">
+              <span className="h-8 w-8 rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border-interactive)] text-[var(--color-text-primary)] text-xs font-mono-num font-semibold flex items-center justify-center shrink-0">
                 {settings.founderName.slice(0, 2).toUpperCase() || 'NX'}
               </span>
               {!isMini && (
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-900 dark:text-[#F7F8FC] truncate group-hover:text-[#7957FF] dark:group-hover:text-[#35D8F2] transition-colors">
+                  <p className="text-xs font-semibold text-[var(--color-text-primary)] truncate group-hover:text-[var(--color-accent)] transition-colors">
                     {settings.founderName}
                   </p>
-                  <p className="text-[11px] text-slate-500 dark:text-[#8992AA] truncate">
+                  <p className="text-[11px] text-[var(--color-text-muted)] truncate">
                     {settings.founderRole}
                   </p>
                 </div>
@@ -208,11 +250,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={onOpenNotifications}
                 aria-label="View notifications"
-                className="relative p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-[#8992AA] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#161D3B] transition-colors shrink-0"
+                className="relative min-h-[36px] min-w-[36px] flex items-center justify-center rounded-[var(--radius-md)] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-surface-secondary)] transition-colors shrink-0 cursor-pointer"
               >
                 <Bell className="h-4 w-4" />
                 {notificationCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 px-1 min-w-[16px] h-4 rounded-full bg-[#7957FF] text-[10px] font-mono font-bold text-white flex items-center justify-center">
+                  <span className="absolute top-0.5 right-0.5 px-1 min-w-[16px] h-4 rounded-full bg-[var(--color-accent)] text-[10px] font-mono-num font-bold text-white flex items-center justify-center">
                     {notificationCount}
                   </span>
                 )}
@@ -228,19 +270,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <>
       <aside
         className={`hidden lg:block shrink-0 h-screen sticky top-0 transition-[width] duration-200 ${
-          collapsed ? 'w-[72px]' : 'w-[258px]'
+          collapsed ? 'w-[68px]' : 'w-[252px]'
         }`}
       >
         {renderSidebarBody(false)}
       </aside>
 
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Workspace navigation"
+          className="fixed inset-0 z-[var(--z-drawer)] lg:hidden flex"
+        >
           <div
-            className="fixed inset-0 bg-black/70 backdrop-blur-xs"
+            className="fixed inset-0 bg-black/60"
             onClick={onCloseMobile}
           />
-          <aside className="relative z-10 w-[272px] max-w-[85vw] h-full">
+          <aside className="relative z-10 w-[280px] max-w-[85vw] h-full shadow-[var(--shadow-modal)]">
             {renderSidebarBody(true)}
           </aside>
         </div>
@@ -248,4 +295,3 @@ export const Sidebar: React.FC<SidebarProps> = ({
     </>
   );
 };
-

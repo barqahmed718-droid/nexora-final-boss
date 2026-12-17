@@ -209,6 +209,11 @@ export interface OpportunitySuggestion {
   dataSourcesNote: string;
 }
 
+export interface OpportunityDiscoveryResponse {
+  methodologySummary: string;
+  opportunities: OpportunitySuggestion[];
+}
+
 export type RiskCategory =
   | 'Financial Risk'
   | 'Operational Risk'

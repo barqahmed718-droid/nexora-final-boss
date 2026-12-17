@@ -1,5 +1,8 @@
 import express from 'express';
+import fs from 'node:fs';
 import path from 'path';
+import crypto from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -11,12 +14,36 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 
+const PRIMARY_GEMINI_MODEL = process.env.GEMINI_PRIMARY_MODEL?.trim() || 'gemini-4-hydrogen';
+const RAW_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL;
+const FALLBACK_GEMINI_MODEL =
+  RAW_FALLBACK_MODEL === undefined
+    ? 'gemini-3.1-flash-lite'
+    : RAW_FALLBACK_MODEL.trim().toLowerCase() === 'none'
+      ? ''
+      : RAW_FALLBACK_MODEL.trim();
+
+const DISCOVER_PRIMARY_TIMEOUT_MS = 38_000;
+const ADVISOR_PRIMARY_TIMEOUT_MS = 30_000;
+const FALLBACK_TIMEOUT_MS = 20_000;
+const FAST_RETRY_ELAPSED_LIMIT_MS = 12_000;
+const MAX_RETRY_DELAY_MS = 3_000;
+
+let cachedApiKey = '';
+let cachedClient: GoogleGenAI | null = null;
+
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey.trim().length < 10) {
+  const apiKey = process.env.GEMINI_API_KEY?.trim() ?? '';
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey.length < 10) {
+    cachedApiKey = '';
+    cachedClient = null;
     return null;
   }
-  return new GoogleGenAI({
+  if (cachedClient && cachedApiKey === apiKey) {
+    return cachedClient;
+  }
+  cachedApiKey = apiKey;
+  cachedClient = new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -24,6 +51,7 @@ function getGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+  return cachedClient;
 }
 
 function sanitizeText(val: unknown, maxLen = 500): string {
@@ -37,22 +65,355 @@ function sanitizePositiveNumber(val: unknown, min: number, max: number, fallback
   return Math.min(max, Math.max(min, num));
 }
 
+function extractUpstreamStatus(err: unknown): number {
+  if (typeof err === 'object' && err !== null && 'status' in err) {
+    const status = Number((err as { status?: unknown }).status);
+    if (status >= 400 && status < 600) return status;
+  }
+  const raw = err instanceof Error ? err.message : '';
+  const match = raw.match(/"code"\s*:\s*(\d{3})/);
+  if (match) {
+    const code = Number(match[1]);
+    if (code >= 400 && code < 600) return code;
+  }
+  if (isTimeoutOrAbortError(err)) return 504;
+  return 500;
+}
+
+function isTimeoutOrAbortError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    err.name === 'AbortError' ||
+    err.name === 'TimeoutError' ||
+    msg.includes('aborted') ||
+    msg.includes('timeout') ||
+    msg.includes('deadline_exceeded')
+  );
+}
+
+function isTransientUpstreamError(err: unknown, status: number): boolean {
+  if (status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 529) {
+    return true;
+  }
+  if (isTimeoutOrAbortError(err)) return true;
+  if (err instanceof Error) {
+    const msg = err.message.toLowerCase();
+    return msg.includes('econnreset') || msg.includes('etimedout') || msg.includes('fetch failed');
+  }
+  return false;
+}
+
+function isNonRetryableQuotaExhausted(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : '';
+  return (
+    raw.includes('PerDay') ||
+    raw.includes('exceeded your current quota') ||
+    raw.includes('QuotaFailure')
+  );
+}
+
+function classifyErrorCategory(err: unknown, status: number): string {
+  if (status === 400) return 'validation_error';
+  if (status === 401 || status === 403) return 'auth_error';
+  if (status === 429) return 'rate_limited';
+  if (status === 503) return 'upstream_unavailable';
+  if (status === 504 || isTimeoutOrAbortError(err)) return 'timeout';
+  if (status === 502) return 'invalid_upstream_payload';
+  return 'internal_error';
+}
+
+function parseRetryAfterMs(err: unknown): number | null {
+  if (typeof err !== 'object' || err === null) return null;
+  const headers = (err as { headers?: { get?: (name: string) => string | null } }).headers;
+  const val = typeof headers?.get === 'function' ? headers.get('retry-after') : null;
+  if (!val) return null;
+  const seconds = Number(val);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(MAX_RETRY_DELAY_MS, Math.round(seconds * 1000));
+  }
+  return null;
+}
+
+async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return;
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Request aborted by client.'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function logAiTelemetry(entry: {
+  requestId: string;
+  endpoint: string;
+  modelRequested: string;
+  modelUsed: string | null;
+  fallbackUsed: boolean;
+  startedAt: string;
+  backendPrepMs: number;
+  geminiMs: number;
+  normalizationMs: number;
+  totalMs: number;
+  status: number;
+  errorCategory: string | null;
+  retryCount: number;
+}): void {
+  console.info(JSON.stringify({ event: 'nexora_ai_request', ...entry }));
+}
+
+async function runGeminiWithPolicy<T>(opts: {
+  clientSignal: AbortSignal;
+  primaryTimeoutMs: number;
+  invokeModel: (model: string, timeoutMs: number, abortSignal: AbortSignal) => Promise<T>;
+}): Promise<{
+  result: T;
+  modelUsed: string;
+  fallbackUsed: boolean;
+  retryCount: number;
+  geminiMs: number;
+}> {
+  const { clientSignal, primaryTimeoutMs, invokeModel } = opts;
+  const geminiStart = performance.now();
+  let retryCount = 0;
+
+  const callAttempt = async (model: string, timeoutMs: number): Promise<T> => {
+    const controller = new AbortController();
+    const onClientAbort = () => controller.abort();
+    if (clientSignal.aborted) {
+      controller.abort();
+    } else {
+      clientSignal.addEventListener('abort', onClientAbort, { once: true });
+    }
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await invokeModel(model, timeoutMs, controller.signal);
+    } finally {
+      clearTimeout(timer);
+      clientSignal.removeEventListener('abort', onClientAbort);
+    }
+  };
+
+  let lastErr: unknown;
+  const attemptStart = performance.now();
+  try {
+    const result = await callAttempt(PRIMARY_GEMINI_MODEL, primaryTimeoutMs);
+    return {
+      result,
+      modelUsed: PRIMARY_GEMINI_MODEL,
+      fallbackUsed: false,
+      retryCount,
+      geminiMs: Math.round(performance.now() - geminiStart),
+    };
+  } catch (err: unknown) {
+    lastErr = err;
+    if (clientSignal.aborted) throw err;
+    const status = extractUpstreamStatus(err);
+    const attemptElapsed = performance.now() - attemptStart;
+    if (!isTransientUpstreamError(err, status)) {
+      throw err;
+    }
+
+    // Retry the primary model at most once ONLY for brief transient spikes (not timeouts or daily quota limits).
+    if (
+      attemptElapsed < FAST_RETRY_ELAPSED_LIMIT_MS &&
+      !isTimeoutOrAbortError(err) &&
+      !isNonRetryableQuotaExhausted(err)
+    ) {
+      retryCount += 1;
+      const retryAfterMs = parseRetryAfterMs(err);
+      const jitter = Math.round(Math.random() * 450);
+      const backoffMs = retryAfterMs ?? Math.min(MAX_RETRY_DELAY_MS, 700 + jitter);
+      await sleepWithAbort(backoffMs, clientSignal);
+      try {
+        const result = await callAttempt(PRIMARY_GEMINI_MODEL, primaryTimeoutMs);
+        return {
+          result,
+          modelUsed: PRIMARY_GEMINI_MODEL,
+          fallbackUsed: false,
+          retryCount,
+          geminiMs: Math.round(performance.now() - geminiStart),
+        };
+      } catch (retryErr: unknown) {
+        lastErr = retryErr;
+        if (clientSignal.aborted) throw retryErr;
+        const retryStatus = extractUpstreamStatus(retryErr);
+        if (!isTransientUpstreamError(retryErr, retryStatus)) {
+          throw retryErr;
+        }
+      }
+    }
+  }
+
+  if (FALLBACK_GEMINI_MODEL && FALLBACK_GEMINI_MODEL !== PRIMARY_GEMINI_MODEL) {
+    const result = await callAttempt(FALLBACK_GEMINI_MODEL, FALLBACK_TIMEOUT_MS);
+    return {
+      result,
+      modelUsed: FALLBACK_GEMINI_MODEL,
+      fallbackUsed: true,
+      retryCount,
+      geminiMs: Math.round(performance.now() - geminiStart),
+    };
+  }
+
+  throw lastErr;
+}
+
+function sanitizeErrorMessage(err: unknown, fallback: string): string {
+  let raw = err instanceof Error ? err.message : fallback;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      'error' in parsed &&
+      parsed.error &&
+      typeof parsed.error === 'object' &&
+      'message' in parsed.error &&
+      typeof parsed.error.message === 'string'
+    ) {
+      raw = parsed.error.message;
+    }
+  } catch {
+    // not JSON-wrapped
+  }
+  return raw
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/\b(AQ\.[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+)\b/g, '[REDACTED]')
+    .slice(0, 300);
+}
+
+const CAPACITOR_ORIGINS = new Set([
+  'http://localhost',
+  'https://localhost',
+  'capacitor://localhost',
+  'ionic://localhost',
+]);
+
+const LOCAL_NETWORK_ORIGIN_RE =
+  /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?$/i;
+
+function getConfiguredOrigins(): Set<string> {
+  const allowed = new Set<string>();
+  const urlCandidates = [process.env.RENDER_EXTERNAL_URL, process.env.APP_URL];
+  for (const candidate of urlCandidates) {
+    if (!candidate || candidate === 'MY_APP_URL') continue;
+    try {
+      allowed.add(new URL(candidate).origin);
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  const extra = process.env.CORS_ALLOWED_ORIGINS ?? '';
+  for (const part of extra.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    try {
+      allowed.add(new URL(trimmed).origin);
+    } catch {
+      // ignore invalid origin entry
+    }
+  }
+  return allowed;
+}
+
+function isAllowedOrigin(origin: string, configuredOrigins: Set<string>): boolean {
+  if (CAPACITOR_ORIGINS.has(origin)) return true;
+  if (LOCAL_NETWORK_ORIGIN_RE.test(origin)) return true;
+  return configuredOrigins.has(origin);
+}
+
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '1.5mb' }));
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err instanceof SyntaxError && 'body' in err) {
+      return res.status(400).json({ error: 'Invalid JSON request body.' });
+    }
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'type' in err &&
+      (err as { type?: unknown }).type === 'entity.too.large'
+    ) {
+      return res.status(413).json({ error: 'Request payload exceeds maximum allowed size.' });
+    }
+    return next(err);
+  });
+
+  const configuredOrigins = getConfiguredOrigins();
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      if (!isAllowedOrigin(origin, configuredOrigins)) {
+        return res.status(403).json({ error: 'Origin not allowed by NEXORA API CORS policy.' });
+      }
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    if (req.method === 'OPTIONS') {
+      return res.sendStatus(204);
+    }
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      aiConfigured: getGeminiClient() !== null,
+    });
   });
 
   // Opportunity Discovery Engine endpoint
   app.post('/api/discover', async (req, res) => {
+    const requestId = crypto.randomUUID();
+    const startedAt = new Date().toISOString();
+    const tReqStart = performance.now();
+    let backendPrepMs = 0;
+    let geminiMs = 0;
+    let normalizationMs = 0;
+    let retryCount = 0;
+    let modelUsed: string | null = null;
+    let fallbackUsed = false;
+
+    const clientAbort = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        clientAbort.abort();
+      }
+    });
+
     try {
       const ai = getGeminiClient();
       if (!ai) {
+        logAiTelemetry({
+          requestId,
+          endpoint: '/api/discover',
+          modelRequested: PRIMARY_GEMINI_MODEL,
+          modelUsed: null,
+          fallbackUsed: false,
+          startedAt,
+          backendPrepMs: Math.round(performance.now() - tReqStart),
+          geminiMs: 0,
+          normalizationMs: 0,
+          totalMs: Math.round(performance.now() - tReqStart),
+          status: 503,
+          errorCategory: 'missing_api_key',
+          retryCount: 0,
+        });
         return res.status(503).json({
           error:
-            'Gemini API key is not configured on the server. Please configure GEMINI_API_KEY in Settings > Secrets.',
+            'Gemini API key is not configured on the backend server. Set GEMINI_API_KEY in the backend server environment variables.',
         });
       }
 
@@ -69,6 +430,21 @@ async function startServer() {
       const goalHorizon = sanitizeText(body.goalHorizon, 40) || 'Long-term';
 
       if (!skills || !interests) {
+        logAiTelemetry({
+          requestId,
+          endpoint: '/api/discover',
+          modelRequested: PRIMARY_GEMINI_MODEL,
+          modelUsed: null,
+          fallbackUsed: false,
+          startedAt,
+          backendPrepMs: Math.round(performance.now() - tReqStart),
+          geminiMs: 0,
+          normalizationMs: 0,
+          totalMs: Math.round(performance.now() - tReqStart),
+          status: 400,
+          errorCategory: 'validation_error',
+          retryCount: 0,
+        });
         return res.status(400).json({
           error: 'Please provide your skills and business interests.',
         });
@@ -94,14 +470,23 @@ Requirements:
 4. NEVER fabricate real-time market research or claim estimates are verified market facts. Explicitly distinguish between user-provided inputs and illustrative planning assumptions.
 `;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are a grounded enterprise venture modeling assistant. Return valid JSON strictly matching the schema. All numbers are illustrative planning assumptions, never verified market research.',
-          responseMimeType: 'application/json',
-          responseSchema: {
+      backendPrepMs = Number((performance.now() - tReqStart).toFixed(2));
+
+      const exec = await runGeminiWithPolicy({
+        clientSignal: clientAbort.signal,
+        primaryTimeoutMs: DISCOVER_PRIMARY_TIMEOUT_MS,
+        invokeModel: (model, timeoutMs, abortSignal) =>
+          ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              systemInstruction:
+                'You are a grounded enterprise venture modeling assistant. Return valid JSON strictly matching the schema. All numbers are illustrative planning assumptions, never verified market research.',
+              responseMimeType: 'application/json',
+              maxOutputTokens: 12288,
+              abortSignal,
+              httpOptions: { timeout: timeoutMs },
+              responseSchema: {
             type: Type.OBJECT,
             properties: {
               methodologySummary: {
@@ -225,14 +610,80 @@ Requirements:
             required: ['methodologySummary', 'opportunities'],
           },
         },
+      }),
       });
 
+      const response = exec.result;
+      modelUsed = exec.modelUsed;
+      fallbackUsed = exec.fallbackUsed;
+      retryCount = exec.retryCount;
+      geminiMs = exec.geminiMs;
+
+      const tNormStart = performance.now();
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
+        normalizationMs = Number((performance.now() - tNormStart).toFixed(2));
+        logAiTelemetry({
+          requestId,
+          endpoint: '/api/discover',
+          modelRequested: PRIMARY_GEMINI_MODEL,
+          modelUsed,
+          fallbackUsed,
+          startedAt,
+          backendPrepMs,
+          geminiMs,
+          normalizationMs,
+          totalMs: Math.round(performance.now() - tReqStart),
+          status: 502,
+          errorCategory: 'empty_upstream_payload',
+          retryCount,
+        });
         return res.status(502).json({ error: 'Empty response returned from Gemini API.' });
       }
 
-      const parsed = JSON.parse(rawText);
+      let parsed: Record<string, unknown>;
+      try {
+        const candidate: unknown = JSON.parse(rawText);
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+          normalizationMs = Number((performance.now() - tNormStart).toFixed(2));
+          logAiTelemetry({
+            requestId,
+            endpoint: '/api/discover',
+            modelRequested: PRIMARY_GEMINI_MODEL,
+            modelUsed,
+            fallbackUsed,
+            startedAt,
+            backendPrepMs,
+            geminiMs,
+            normalizationMs,
+            totalMs: Math.round(performance.now() - tReqStart),
+            status: 502,
+            errorCategory: 'invalid_upstream_payload',
+            retryCount,
+          });
+          return res.status(502).json({ error: 'Invalid structured payload returned from Gemini API.' });
+        }
+        parsed = candidate as Record<string, unknown>;
+      } catch {
+        normalizationMs = Number((performance.now() - tNormStart).toFixed(2));
+        logAiTelemetry({
+          requestId,
+          endpoint: '/api/discover',
+          modelRequested: PRIMARY_GEMINI_MODEL,
+          modelUsed,
+          fallbackUsed,
+          startedAt,
+          backendPrepMs,
+          geminiMs,
+          normalizationMs,
+          totalMs: Math.round(performance.now() - tReqStart),
+          status: 502,
+          errorCategory: 'invalid_upstream_json',
+          retryCount,
+        });
+        return res.status(502).json({ error: 'Invalid JSON returned from Gemini API.' });
+      }
+
       const opportunities = Array.isArray(parsed.opportunities)
         ? parsed.opportunities.slice(0, 6).map((opp: Record<string, unknown>, idx: number) => ({
             ...opp,
@@ -264,33 +715,140 @@ Requirements:
           }))
         : [];
 
+      normalizationMs = Number((performance.now() - tNormStart).toFixed(2));
+      const totalMs = Math.round(performance.now() - tReqStart);
+
+      logAiTelemetry({
+        requestId,
+        endpoint: '/api/discover',
+        modelRequested: PRIMARY_GEMINI_MODEL,
+        modelUsed,
+        fallbackUsed,
+        startedAt,
+        backendPrepMs,
+        geminiMs,
+        normalizationMs,
+        totalMs,
+        status: 200,
+        errorCategory: null,
+        retryCount,
+      });
+
       return res.json({
         methodologySummary:
           sanitizeText(parsed.methodologySummary, 1000) ||
           'These opportunities combine your entered constraints with illustrative planning assumptions—not verified market research.',
         opportunities,
+        meta: {
+          requestId,
+          modelUsed,
+          fallbackUsed,
+          geminiMs,
+          totalMs,
+        },
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to generate opportunities.';
-      console.error('Discover API error:', message);
-      return res.status(500).json({ error: message });
+      if (clientAbort.signal.aborted && res.writableEnded === false) {
+        logAiTelemetry({
+          requestId,
+          endpoint: '/api/discover',
+          modelRequested: PRIMARY_GEMINI_MODEL,
+          modelUsed,
+          fallbackUsed,
+          startedAt,
+          backendPrepMs,
+          geminiMs,
+          normalizationMs,
+          totalMs: Math.round(performance.now() - tReqStart),
+          status: 499,
+          errorCategory: 'client_aborted',
+          retryCount,
+        });
+        return;
+      }
+      const status = extractUpstreamStatus(err);
+      const errorCategory = classifyErrorCategory(err, status);
+      const message = sanitizeErrorMessage(err, 'Failed to generate opportunities.');
+      logAiTelemetry({
+        requestId,
+        endpoint: '/api/discover',
+        modelRequested: PRIMARY_GEMINI_MODEL,
+        modelUsed,
+        fallbackUsed,
+        startedAt,
+        backendPrepMs,
+        geminiMs,
+        normalizationMs,
+        totalMs: Math.round(performance.now() - tReqStart),
+        status,
+        errorCategory,
+        retryCount,
+      });
+      return res.status(status).json({ error: message });
     }
   });
 
   // AI Business Advisor endpoint (grounded in live calculations, scenarios, and risk analysis)
   app.post('/api/advisor', async (req, res) => {
+    const requestId = crypto.randomUUID();
+    const startedAt = new Date().toISOString();
+    const tReqStart = performance.now();
+    let backendPrepMs = 0;
+    let geminiMs = 0;
+    let normalizationMs = 0;
+    let retryCount = 0;
+    let modelUsed: string | null = null;
+    let fallbackUsed = false;
+
+    const clientAbort = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        clientAbort.abort();
+      }
+    });
+
     try {
       const ai = getGeminiClient();
       if (!ai) {
+        logAiTelemetry({
+          requestId,
+          endpoint: '/api/advisor',
+          modelRequested: PRIMARY_GEMINI_MODEL,
+          modelUsed: null,
+          fallbackUsed: false,
+          startedAt,
+          backendPrepMs: Math.round(performance.now() - tReqStart),
+          geminiMs: 0,
+          normalizationMs: 0,
+          totalMs: Math.round(performance.now() - tReqStart),
+          status: 503,
+          errorCategory: 'missing_api_key',
+          retryCount: 0,
+        });
         return res.status(503).json({
           error:
-            'Gemini API key is not configured on the server. Please configure GEMINI_API_KEY in Settings > Secrets.',
+            'Gemini API key is not configured on the backend server. Set GEMINI_API_KEY in the backend server environment variables.',
         });
       }
 
       const body = req.body ?? {};
       const question = sanitizeText(body.question, 1500);
       if (!question) {
+        logAiTelemetry({
+          requestId,
+          endpoint: '/api/advisor',
+          modelRequested: PRIMARY_GEMINI_MODEL,
+          modelUsed: null,
+          fallbackUsed: false,
+          startedAt,
+          backendPrepMs: Math.round(performance.now() - tReqStart),
+          geminiMs: 0,
+          normalizationMs: 0,
+          totalMs: Math.round(performance.now() - tReqStart),
+          status: 400,
+          errorCategory: 'validation_error',
+          retryCount: 0,
+        });
         return res.status(400).json({ error: 'Please enter a question for the AI Advisor.' });
       }
 
@@ -398,28 +956,124 @@ ${risks
         ? `Previous conversation:\n${conversationContext}\n\nLatest question:\n${question}`
         : question;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: fullPrompt,
-        config: {
-          systemInstruction,
-        },
+      backendPrepMs = Number((performance.now() - tReqStart).toFixed(2));
+
+      const exec = await runGeminiWithPolicy({
+        clientSignal: clientAbort.signal,
+        primaryTimeoutMs: ADVISOR_PRIMARY_TIMEOUT_MS,
+        invokeModel: (model, timeoutMs, abortSignal) =>
+          ai.models.generateContent({
+            model,
+            contents: fullPrompt,
+            config: {
+              systemInstruction,
+              maxOutputTokens: 4096,
+              abortSignal,
+              httpOptions: { timeout: timeoutMs },
+            },
+          }),
       });
 
+      const response = exec.result;
+      modelUsed = exec.modelUsed;
+      fallbackUsed = exec.fallbackUsed;
+      retryCount = exec.retryCount;
+      geminiMs = exec.geminiMs;
+
+      const tNormStart = performance.now();
       const reply = (response.text ?? '').trim();
+      normalizationMs = Number((performance.now() - tNormStart).toFixed(2));
+      const totalMs = Math.round(performance.now() - tReqStart);
+
       if (!reply) {
+        logAiTelemetry({
+          requestId,
+          endpoint: '/api/advisor',
+          modelRequested: PRIMARY_GEMINI_MODEL,
+          modelUsed,
+          fallbackUsed,
+          startedAt,
+          backendPrepMs,
+          geminiMs,
+          normalizationMs,
+          totalMs,
+          status: 502,
+          errorCategory: 'empty_upstream_payload',
+          retryCount,
+        });
         return res.status(502).json({ error: 'Empty response returned from Gemini API.' });
       }
+
+      logAiTelemetry({
+        requestId,
+        endpoint: '/api/advisor',
+        modelRequested: PRIMARY_GEMINI_MODEL,
+        modelUsed,
+        fallbackUsed,
+        startedAt,
+        backendPrepMs,
+        geminiMs,
+        normalizationMs,
+        totalMs,
+        status: 200,
+        errorCategory: null,
+        retryCount,
+      });
 
       return res.json({
         reply,
         timestamp: new Date().toISOString(),
+        meta: {
+          requestId,
+          modelUsed,
+          fallbackUsed,
+          geminiMs,
+          totalMs,
+        },
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'AI Advisor request failed.';
-      console.error('Advisor API error:', message);
-      return res.status(500).json({ error: message });
+      if (clientAbort.signal.aborted && res.writableEnded === false) {
+        logAiTelemetry({
+          requestId,
+          endpoint: '/api/advisor',
+          modelRequested: PRIMARY_GEMINI_MODEL,
+          modelUsed,
+          fallbackUsed,
+          startedAt,
+          backendPrepMs,
+          geminiMs,
+          normalizationMs,
+          totalMs: Math.round(performance.now() - tReqStart),
+          status: 499,
+          errorCategory: 'client_aborted',
+          retryCount,
+        });
+        return;
+      }
+      const status = extractUpstreamStatus(err);
+      const errorCategory = classifyErrorCategory(err, status);
+      const message = sanitizeErrorMessage(err, 'AI Advisor request failed.');
+      logAiTelemetry({
+        requestId,
+        endpoint: '/api/advisor',
+        modelRequested: PRIMARY_GEMINI_MODEL,
+        modelUsed,
+        fallbackUsed,
+        startedAt,
+        backendPrepMs,
+        geminiMs,
+        normalizationMs,
+        totalMs: Math.round(performance.now() - tReqStart),
+        status,
+        errorCategory,
+        retryCount,
+      });
+      return res.status(status).json({ error: message });
     }
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   if (process.env.NODE_ENV !== 'production') {
@@ -430,16 +1084,50 @@ ${risks
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    const distPath = [
+      path.resolve(__dirname, 'dist'),
+      path.resolve(__dirname, '..', 'dist'),
+    ].find((candidate) => fs.existsSync(path.join(candidate, 'index.html')));
+
+    if (distPath) {
+      app.use(express.static(distPath));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    } else {
+      app.get('/', (_req, res) => {
+        res.json({ ok: true, service: 'nexora-backend' });
+      });
+      app.use((_req, res) => {
+        res.status(404).json({ error: 'Resource not found.' });
+      });
+    }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`NEXORA server running at http://localhost:${PORT}`);
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`NEXORA server running at http://0.0.0.0:${PORT}`);
   });
+  // Exceed common load-balancer idle timeouts (Render ~60s) to prevent upstream 502 resets.
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
+  httpServer.requestTimeout = 90_000;
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}; closing NEXORA server...`);
+    const forceTimer = setTimeout(() => {
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref();
+    httpServer.close((err) => {
+      clearTimeout(forceTimer);
+      process.exit(err ? 1 : 0);
+    });
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

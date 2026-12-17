@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Bot, Send, Loader2, AlertCircle, RotateCcw, Info } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Bot, Send, Loader2, RotateCcw, ShieldCheck, ArrowUpRight } from 'lucide-react';
 import type {
   AdvisorMessage,
   BusinessPlan,
@@ -12,6 +12,14 @@ import {
   formatEGPDecimal,
   formatPercent,
 } from '../../engine/financialEngine';
+import {
+  Button,
+  ErrorBanner,
+  InputField,
+  LedgerCard,
+  StatusBadge,
+  type StatusTone,
+} from '../common/UiPrimitives';
 
 interface AdvisorViewProps {
   plan: BusinessPlan;
@@ -22,7 +30,81 @@ interface AdvisorViewProps {
   messages: AdvisorMessage[];
   onSendMessage: (question: string) => Promise<void>;
   onClearChat: () => void;
+  onCancelRequest?: () => void;
   isLoading: boolean;
+}
+
+const QUICK_PROMPTS = [
+  'Why did my profit decrease?',
+  'What is my break-even point?',
+  'Which cost is affecting profitability the most?',
+  'What happens if demand drops by 15%?',
+  'Is my current capital allocation balanced?',
+  'Compare my current scenario with the optimistic scenario.',
+  'What should I investigate before expanding?',
+];
+
+const PROTOCOL_STEPS = [
+  '1. What happened',
+  '2. Numerical evidence',
+  '3. Possible explanations',
+  '4. Potential alternatives',
+  '5. Assumptions & limitations',
+];
+
+function renderFormattedInline(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) =>
+    part.startsWith('**') && part.endsWith('**') ? (
+      <strong key={idx} className="font-semibold text-[var(--color-text-primary)]">
+        {part.slice(2, -2)}
+      </strong>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    )
+  );
+}
+
+function renderStructuredBrief(content: string): React.ReactNode {
+  const lines = content.split(/\r?\n/);
+  return (
+    <div className="space-y-1.5 text-sm leading-relaxed text-[var(--color-text-secondary)]">
+      {lines.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) {
+          return <div key={idx} className="h-1.5" aria-hidden="true" />;
+        }
+
+        const isNumberedSection = /^([1-5]\.\s+|\*\*?[1-5]\.\s+|#{1,3}\s+)/.test(line);
+        if (isNumberedSection) {
+          const cleaned = line.replace(/^#{1,3}\s+/, '');
+          return (
+            <p
+              key={idx}
+              className="pt-2 first:pt-0 text-[13px] font-semibold text-[var(--color-text-primary)] border-b border-[var(--color-border)] pb-1"
+            >
+              {renderFormattedInline(cleaned)}
+            </p>
+          );
+        }
+
+        const isBullet = /^[-*•]\s+/.test(line);
+        if (isBullet) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-1">
+              <span
+                className="mt-2 h-1 w-1 rounded-full bg-[var(--color-analytical)] shrink-0"
+                aria-hidden="true"
+              />
+              <p className="flex-1">{renderFormattedInline(line.replace(/^[-*•]\s+/, ''))}</p>
+            </div>
+          );
+        }
+
+        return <p key={idx}>{renderFormattedInline(line)}</p>;
+      })}
+    </div>
+  );
 }
 
 export const AdvisorView: React.FC<AdvisorViewProps> = ({
@@ -34,13 +116,14 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
   messages,
   onSendMessage,
   onClearChat,
+  onCancelRequest,
   isLoading,
 }) => {
   const [input, setInput] = useState('');
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [messages, isLoading]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -51,200 +134,266 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
     await onSendMessage(q);
   };
 
-  const quickPrompts = [
-    'Why did my profit decrease?',
-    'What is my break-even point?',
-    'Which cost is affecting profitability the most?',
-    'What happens if demand drops by 15%?',
-    'Is my current capital allocation balanced?',
-    'Compare my current scenario with the optimistic scenario.',
-    'What should I investigate before expanding?',
-  ];
-
   const profitDelta = simulatedFinancials.netProfit - baselineFinancials.netProfit;
+
+  const riskTone: StatusTone =
+    simulatedFinancials.overallRiskScore >= 70
+      ? 'danger'
+      : simulatedFinancials.overallRiskScore >= 48
+        ? 'warning'
+        : 'positive';
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-[#F7F8FC]">
+      {/* Editorial Header */}
+      <header className="pb-5 border-b border-[var(--color-border)] flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-1.5 min-w-0 max-w-2xl">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
+            <span className="font-semibold text-[var(--color-analytical)]">
+              AI Decision Intelligence
+            </span>
+            <span>/</span>
+            <span className="truncate">{plan.name}</span>
+            <StatusBadge tone="accent" className="uppercase">
+              {scenarioMode}
+            </StatusBadge>
+          </div>
+          <h1 className="nexora-page-title text-[var(--color-text-primary)]">
             AI Business Advisor
           </h1>
-          <p className="text-sm text-slate-600 dark:text-[#8992AA] mt-1">
-            Grounded strictly in your live NEXORA simulation calculations, saved scenarios, and
-            risk profile. Every response follows a 5-part decision structure.
+          <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
+            Grounded strictly in live NEXORA calculations, baseline vs. scenario deltas, and risk
+            exposure. Every advisory brief follows a 5-part analytical protocol.
           </p>
         </div>
+
         {messages.length > 0 && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={onClearChat}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white dark:bg-[#141A35] hover:bg-slate-50 dark:hover:bg-[#1B2246] border border-slate-200 dark:border-[#242B4D] text-slate-700 dark:text-slate-200 text-xs font-medium whitespace-nowrap shrink-0"
+            className="shrink-0 self-start lg:self-auto"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>New Conversation</span>
-          </button>
+          </Button>
         )}
       </header>
 
-      {/* Live Grounded Financial Context Strip */}
-      <section className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 text-xs">
-        <div>
-          <p className="text-slate-500 dark:text-[#8992AA]">Active Model</p>
-          <p className="mt-0.5 font-semibold text-slate-900 dark:text-white truncate">{plan.name}</p>
-          <p className="text-[11px] text-[#7957FF] dark:text-[#35D8F2] uppercase font-medium">
-            {scenarioMode}
-          </p>
-        </div>
-        <div>
-          <p className="text-slate-500 dark:text-[#8992AA]">Effective Price / Raw Cost</p>
-          <p className="mt-0.5 font-mono-num font-semibold text-slate-900 dark:text-slate-100">
-            {formatEGPDecimal(simulatedFinancials.effectiveSellingPrice)} /{' '}
-            {formatEGPDecimal(variables.unitRawMaterialCost)}
-          </p>
-        </div>
-        <div>
-          <p className="text-slate-500 dark:text-[#8992AA]">Monthly Revenue</p>
-          <p className="mt-0.5 font-mono-num font-semibold text-[#0284C7] dark:text-[#35D8F2]">
-            {formatEGP(simulatedFinancials.monthlyRevenue)}
-          </p>
-        </div>
-        <div>
-          <p className="text-slate-500 dark:text-[#8992AA]">Simulated Net Profit</p>
-          <p
-            className={`mt-0.5 font-mono-num font-semibold ${
-              simulatedFinancials.netProfit >= 0 ? 'text-[#31C48D]' : 'text-[#FF657A]'
-            }`}
-          >
-            {formatEGP(simulatedFinancials.netProfit, true)} (
-            {formatPercent(simulatedFinancials.profitMarginPct)})
-          </p>
-          {profitDelta !== 0 && (
-            <p className="text-[11px] font-mono-num text-slate-500 dark:text-[#8992AA]">
-              {formatEGP(profitDelta, true)} vs baseline
-            </p>
-          )}
-        </div>
-        <div>
-          <p className="text-slate-500 dark:text-[#8992AA]">Break-Even Point</p>
-          <p className="mt-0.5 font-mono-num font-semibold text-slate-900 dark:text-white">
-            {simulatedFinancials.breakEvenUnits !== null
-              ? `${simulatedFinancials.breakEvenUnits} ${plan.unitLabel}s/mo`
-              : 'Unviable'}
-          </p>
-        </div>
-        <div>
-          <p className="text-slate-500 dark:text-[#8992AA]">Composite Risk</p>
-          <p className="mt-0.5 font-mono-num font-semibold text-[#F6B94A]">
-            {simulatedFinancials.overallRiskScore}/100 ({simulatedFinancials.riskLevel})
-          </p>
-        </div>
-      </section>
-
-      {/* Main Conversation Surface */}
-      <div className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] flex flex-col h-[580px]">
-        <div className="px-5 py-3 border-b border-slate-200 dark:border-[#242B4D] flex items-center gap-2 text-xs text-slate-500 dark:text-[#8992AA]">
-          <Info className="h-3.5 w-3.5 text-[#7957FF] dark:text-[#B6A6FF] shrink-0" />
-          <span>
-            Every reply is structured into{' '}
-            <strong className="text-slate-800 dark:text-slate-200">1. What happened</strong> ·{' '}
-            <strong className="text-slate-800 dark:text-slate-200">2. Numerical evidence</strong> ·{' '}
-            <strong className="text-slate-800 dark:text-slate-200">3. Possible explanations</strong>{' '}
-            · <strong className="text-slate-800 dark:text-slate-200">4. Potential alternatives</strong>{' '}
-            · <strong className="text-slate-800 dark:text-slate-200">5. Assumptions & limitations</strong>.
-          </span>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {messages.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center max-w-2xl mx-auto space-y-5">
-              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-[#7957FF]/20 to-[#35D8F2]/20 border border-[#7957FF]/35 flex items-center justify-center">
-                <Bot className="h-6 w-6 text-[#7957FF] dark:text-[#35D8F2]" />
-              </div>
-              <div className="space-y-1.5">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Ask the Intelligence Advisor about {plan.name}
+      {/* 4 / 8 Institutional Decision Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Left: Live Calculated Model Ledger */}
+        <aside className="lg:col-span-4 space-y-4">
+          <LedgerCard variant="inset" className="p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--color-border)]">
+              <div className="min-w-0">
+                <p className="nexora-label">Calculated Model Data</p>
+                <h2 className="nexora-card-title text-[var(--color-text-primary)] truncate mt-0.5">
+                  {plan.name}
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-[#8992AA] leading-relaxed">
-                  Select any diagnostic prompt below or ask your own question about cost drivers,
-                  break-even sensitivity, or expansion readiness.
-                </p>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full text-left">
-                {quickPrompts.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    onClick={() => onSendMessage(prompt)}
-                    className="p-3 rounded-lg border border-slate-200 dark:border-[#242B4D] bg-slate-50 dark:bg-[#141A35] hover:border-[#7957FF] text-xs text-slate-700 dark:text-slate-200 transition-colors leading-relaxed font-medium"
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
+              <StatusBadge tone={riskTone} className="font-mono-num shrink-0">
+                Risk {simulatedFinancials.overallRiskScore}/100
+              </StatusBadge>
             </div>
-          ) : (
-            messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-              >
-                <div
-                  className={`max-w-[85%] rounded-xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
-                    msg.role === 'user'
-                      ? 'bg-[#7957FF]/15 dark:bg-[#7957FF]/25 border border-[#7957FF]/40 text-slate-900 dark:text-[#F7F8FC]'
-                      : msg.error
-                        ? 'bg-[#FF657A]/10 border border-[#FF657A]/40 text-rose-800 dark:text-rose-200'
-                        : 'bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D] text-slate-800 dark:text-slate-200'
-                  }`}
-                >
-                  {msg.error && (
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-600 dark:text-rose-300 mb-1">
-                      <AlertCircle className="h-3.5 w-3.5" />
-                      <span>Advisor Service Error</span>
-                    </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-1 gap-2.5 text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1 border-b border-[var(--color-border)]">
+                <span className="text-[var(--color-text-muted)]">Price / Raw Cost</span>
+                <span className="font-mono-num font-semibold text-[var(--color-text-primary)]">
+                  {formatEGPDecimal(simulatedFinancials.effectiveSellingPrice)} /{' '}
+                  {formatEGPDecimal(variables.unitRawMaterialCost)}
+                </span>
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1 border-b border-[var(--color-border)]">
+                <span className="text-[var(--color-text-muted)]">Monthly Revenue</span>
+                <span className="font-mono-num font-semibold text-[var(--color-analytical)]">
+                  {formatEGP(simulatedFinancials.monthlyRevenue)}
+                </span>
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1 border-b border-[var(--color-border)]">
+                <span className="text-[var(--color-text-muted)]">Simulated Net Profit</span>
+                <div className="sm:text-right">
+                  <span
+                    className={`font-mono-num font-semibold ${
+                      simulatedFinancials.netProfit >= 0
+                        ? 'text-[var(--color-positive)]'
+                        : 'text-[var(--color-danger)]'
+                    }`}
+                  >
+                    {formatEGP(simulatedFinancials.netProfit, true)} (
+                    {formatPercent(simulatedFinancials.profitMarginPct)})
+                  </span>
+                  {profitDelta !== 0 && (
+                    <p className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+                      {formatEGP(profitDelta, true)} vs baseline
+                    </p>
                   )}
-                  {msg.content}
                 </div>
               </div>
-            ))
-          )}
-
-          {isLoading && (
-            <div className="flex justify-start">
-              <div className="rounded-xl px-4 py-3 bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D] text-xs text-slate-600 dark:text-slate-300 inline-flex items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#7957FF]" />
-                <span>Analyzing calculated figures, scenarios, and risk score...</span>
+              <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1">
+                <span className="text-[var(--color-text-muted)]">Break-Even Point</span>
+                <span className="font-mono-num font-semibold text-[var(--color-text-primary)]">
+                  {simulatedFinancials.breakEvenUnits !== null
+                    ? `${simulatedFinancials.breakEvenUnits} ${plan.unitLabel}s/mo`
+                    : 'Unviable'}
+                </span>
               </div>
             </div>
-          )}
-          <div ref={endRef} />
-        </div>
 
-        {/* Input Form */}
-        <form
-          onSubmit={handleSubmit}
-          className="p-4 border-t border-slate-200 dark:border-[#242B4D] flex items-center gap-3"
-        >
-          <input
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask about profitability, break-even sensitivity, or expansion trade-offs..."
-            className="flex-1 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#7957FF]"
-            disabled={isLoading}
-          />
-          <button
-            type="submit"
-            disabled={isLoading || !input.trim()}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-gradient-to-r from-[#7957FF] to-[#35D8F2] hover:opacity-95 disabled:opacity-50 text-white text-xs font-semibold transition-all whitespace-nowrap shrink-0"
+            <div className="pt-3 border-t border-[var(--color-border)] space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--color-text-primary)]">
+                <ShieldCheck className="h-3.5 w-3.5 text-[var(--color-analytical)] shrink-0" />
+                <span>5-Part Response Protocol</span>
+              </div>
+              <ol className="space-y-1 text-[11px] text-[var(--color-text-muted)]">
+                {PROTOCOL_STEPS.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ol>
+            </div>
+          </LedgerCard>
+        </aside>
+
+        {/* Right: Intelligence Brief Console */}
+        <LedgerCard className="lg:col-span-8 flex flex-col min-h-[420px] max-h-[72dvh] lg:h-[clamp(520px,66dvh,720px)] overflow-hidden">
+          <div className="px-4 sm:px-5 py-3 border-b border-[var(--color-border)] bg-[var(--color-surface-secondary)] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Bot className="h-4 w-4 text-[var(--color-accent)] shrink-0" />
+              <span className="text-xs font-semibold text-[var(--color-text-primary)] truncate">
+                Generated Advisory Briefs
+              </span>
+            </div>
+            <StatusBadge tone="neutral">
+              Grounded in {scenarioMode} figures
+            </StatusBadge>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+            {messages.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center max-w-2xl mx-auto py-4 space-y-5">
+                <div className="h-11 w-11 rounded-[var(--radius-md)] bg-[var(--color-accent-subtle)] border border-[var(--color-accent-border)] flex items-center justify-center">
+                  <Bot className="h-5 w-5 text-[var(--color-accent)]" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-base font-bold text-[var(--color-text-primary)]">
+                    Interrogate Your Financial Model for {plan.name}
+                  </h2>
+                  <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed max-w-lg mx-auto">
+                    Select any diagnostic prompt below or ask a specific question about unit costs,
+                    break-even headroom, demand drops, or expansion trade-offs.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full text-left">
+                  {QUICK_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      disabled={isLoading}
+                      onClick={() => void onSendMessage(prompt)}
+                      className="min-h-[44px] px-3.5 py-2.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface-secondary)] hover:border-[var(--color-accent)] hover:bg-[var(--color-surface-hover)] disabled:opacity-50 text-xs text-[var(--color-text-primary)] transition-colors flex items-center justify-between gap-2 font-medium cursor-pointer text-left"
+                    >
+                      <span>{prompt}</span>
+                      <ArrowUpRight className="h-3.5 w-3.5 text-[var(--color-text-muted)] shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              messages.map((msg) => {
+                if (msg.role === 'user') {
+                  return (
+                    <div key={msg.id} className="flex justify-end">
+                      <div className="max-w-[90%] sm:max-w-[82%] rounded-[var(--radius-md)] px-4 py-3 bg-[var(--color-accent-subtle)] border border-[var(--color-accent-border)] space-y-1">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-accent)]">
+                          Founder Inquiry
+                        </p>
+                        <p className="text-sm leading-relaxed text-[var(--color-text-primary)] whitespace-pre-wrap">
+                          {msg.content}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (msg.error) {
+                  return (
+                    <div key={msg.id}>
+                      <ErrorBanner title="Advisor Service Error" message={msg.content} />
+                    </div>
+                  );
+                }
+
+                return (
+                  <article
+                    key={msg.id}
+                    className="rounded-[var(--radius-md)] border border-[var(--color-border)] border-l-2 border-l-[var(--color-accent)] bg-[var(--color-surface-secondary)] p-4 sm:p-5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--color-border)]">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-analytical)]">
+                        AI Decision Brief · {scenarioMode}
+                      </span>
+                      <span className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+                        {new Date(msg.timestamp).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                    {renderStructuredBrief(msg.content)}
+                  </article>
+                );
+              })
+            )}
+
+            {isLoading && (
+              <div
+                aria-live="polite"
+                className="rounded-[var(--radius-md)] border border-[var(--color-border-interactive)] bg-[var(--color-surface-secondary)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--color-text-secondary)]"
+              >
+                <div className="inline-flex items-center gap-2.5">
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--color-accent)] shrink-0" />
+                  <span>Analyzing calculated figures, scenarios, and risk score...</span>
+                </div>
+                {onCancelRequest && (
+                  <Button variant="danger" size="sm" onClick={onCancelRequest}>
+                    Cancel
+                  </Button>
+                )}
+              </div>
+            )}
+            <div ref={endRef} />
+          </div>
+
+          {/* Input Composer */}
+          <form
+            onSubmit={handleSubmit}
+            className="p-3.5 sm:p-4 border-t border-[var(--color-border)] bg-[var(--color-surface-primary)] flex items-center gap-2.5"
           >
-            <Send className="h-3.5 w-3.5" />
-            <span>Ask Advisor</span>
-          </button>
-        </form>
+            <label htmlFor="advisor-question-input" className="sr-only">
+              Ask the AI Business Advisor
+            </label>
+            <InputField
+              id="advisor-question-input"
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="Ask about profitability, break-even sensitivity, or expansion trade-offs..."
+              disabled={isLoading}
+              className="flex-1"
+            />
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={isLoading || !input.trim()}
+              className="shrink-0"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>Ask Advisor</span>
+            </Button>
+          </form>
+        </LedgerCard>
       </div>
     </div>
   );
 };
-

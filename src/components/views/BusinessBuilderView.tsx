@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -6,7 +6,7 @@ import {
   Cpu,
   Save,
   Sparkles,
-  AlertCircle,
+  Check,
 } from 'lucide-react';
 import type {
   BusinessPlan,
@@ -15,6 +15,15 @@ import type {
   OperatingVariables,
 } from '../../types/nexora';
 import { calculateFinancials, formatEGP, formatPercent } from '../../engine/financialEngine';
+import {
+  Button,
+  ErrorBanner,
+  InputField,
+  LedgerCard,
+  SelectField,
+  StatusBadge,
+  type StatusTone,
+} from '../common/UiPrimitives';
 
 interface BusinessBuilderViewProps {
   initialDraft: Partial<BusinessPlan> | null;
@@ -41,6 +50,7 @@ export const BusinessBuilderView: React.FC<BusinessBuilderViewProps> = ({
 }) => {
   const [step, setStep] = useState(0);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const draftIdRef = useRef<string | null>(initialDraft?.id ?? null);
 
   const [name, setName] = useState(initialDraft?.name ?? 'New Urban Venture');
   const [industry, setIndustry] = useState(initialDraft?.industry ?? 'Specialty Retail');
@@ -127,7 +137,8 @@ export const BusinessBuilderView: React.FC<BusinessBuilderViewProps> = ({
     initialDraft?.baselineVariables?.monthlySalesVolume ?? 500
   );
   const [revenueStreams, setRevenueStreams] = useState(
-    initialDraft?.operationsMeta?.revenueStreams ?? 'Single-item sales, bundle packs, monthly subscriptions'
+    initialDraft?.operationsMeta?.revenueStreams ??
+      'Single-item sales, bundle packs, monthly subscriptions'
   );
   const [demandGrowthRatePct, setDemandGrowthRatePct] = useState(
     initialDraft?.baselineVariables?.demandGrowthRatePct ?? 3
@@ -135,12 +146,33 @@ export const BusinessBuilderView: React.FC<BusinessBuilderViewProps> = ({
 
   useEffect(() => {
     if (initialDraft) {
+      draftIdRef.current = initialDraft.id ?? null;
       if (initialDraft.name) setName(initialDraft.name);
       if (initialDraft.industry) setIndustry(initialDraft.industry);
       if (initialDraft.businessType) setBusinessType(initialDraft.businessType);
       if (initialDraft.location) setLocation(initialDraft.location);
       if (initialDraft.unitLabel) setUnitLabel(initialDraft.unitLabel);
       if (initialDraft.conceptSummary) setConceptSummary(initialDraft.conceptSummary);
+      if (initialDraft.operationsMeta) {
+        if (initialDraft.operationsMeta.productsOrServices) {
+          setProductsOrServices(initialDraft.operationsMeta.productsOrServices);
+        }
+        if (initialDraft.operationsMeta.targetCustomer) {
+          setTargetCustomer(initialDraft.operationsMeta.targetCustomer);
+        }
+        if (initialDraft.operationsMeta.supplierInfo) {
+          setSupplierInfo(initialDraft.operationsMeta.supplierInfo);
+        }
+        if (initialDraft.operationsMeta.operatingSchedule) {
+          setOperatingSchedule(initialDraft.operationsMeta.operatingSchedule);
+        }
+        if (initialDraft.operationsMeta.distributionModel) {
+          setDistributionModel(initialDraft.operationsMeta.distributionModel);
+        }
+        if (initialDraft.operationsMeta.revenueStreams) {
+          setRevenueStreams(initialDraft.operationsMeta.revenueStreams);
+        }
+      }
       if (initialDraft.availableCapital) setAvailableCapital(initialDraft.availableCapital);
       if (initialDraft.capitalAllocation) {
         setEquipment(initialDraft.capitalAllocation.equipment);
@@ -155,6 +187,8 @@ export const BusinessBuilderView: React.FC<BusinessBuilderViewProps> = ({
         setUnitRawMaterialCost(initialDraft.baselineVariables.unitRawMaterialCost);
         setMonthlySalesVolume(initialDraft.baselineVariables.monthlySalesVolume);
         setProductionCapacity(initialDraft.baselineVariables.productionCapacity);
+        setEmployeeCount(initialDraft.baselineVariables.employeeCount);
+        setDemandGrowthRatePct(initialDraft.baselineVariables.demandGrowthRatePct);
         setRentExpenses(initialDraft.baselineVariables.rentExpenses);
         setLaborExpenses(initialDraft.baselineVariables.laborExpenses);
         setUtilitiesExpenses(initialDraft.baselineVariables.utilitiesExpenses);
@@ -207,7 +241,7 @@ export const BusinessBuilderView: React.FC<BusinessBuilderViewProps> = ({
   );
 
   const buildPlanObject = (): BusinessPlan => {
-    const id = `plan-${Date.now()}`;
+    const id = draftIdRef.current ?? (draftIdRef.current = `plan-${Date.now()}`);
     return {
       id,
       name: name.trim() || 'Untitled Venture',
@@ -247,553 +281,888 @@ export const BusinessBuilderView: React.FC<BusinessBuilderViewProps> = ({
 
   const validateStep = (targetStep: number): boolean => {
     setValidationError(null);
-    if (step === 0 && (!name.trim() || !industry.trim())) {
-      setValidationError('Please enter a business name and industry.');
-      return false;
-    }
-    if (step === 1 && productionCapacity < 1) {
-      setValidationError('Production capacity must be at least 1 unit/month.');
-      return false;
-    }
-    if (step === 2 && availableCapital < 1000) {
-      setValidationError('Starting capital must be at least EGP 1,000.');
-      return false;
-    }
-    if (step === 3 && sellingPrice <= 0) {
-      setValidationError('Selling price must be greater than zero.');
-      return false;
+    for (let s = step; s < targetStep; s += 1) {
+      if (s === 0 && (!name.trim() || !industry.trim())) {
+        setStep(0);
+        setValidationError('Please enter a business name and industry.');
+        return false;
+      }
+      if (s === 1 && productionCapacity < 1) {
+        setStep(1);
+        setValidationError('Production capacity must be at least 1 unit/month.');
+        return false;
+      }
+      if (s === 2 && availableCapital < 1000) {
+        setStep(2);
+        setValidationError('Starting capital must be at least EGP 1,000.');
+        return false;
+      }
+      if (s === 3 && sellingPrice <= 0) {
+        setStep(3);
+        setValidationError('Selling price must be greater than zero.');
+        return false;
+      }
     }
     setStep(targetStep);
     return true;
   };
 
+  const riskTone: StatusTone =
+    previewFin.overallRiskScore >= 70
+      ? 'danger'
+      : previewFin.overallRiskScore >= 48
+        ? 'warning'
+        : 'positive';
+
+  const progressPct = Math.round(((step + 1) / STEPS.length) * 100);
+
   return (
-    <div className="space-y-6 max-w-5xl">
-      <header className="space-y-1.5">
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-[#F7F8FC]">
-          Guided Business Builder
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-[#8992AA]">
-          Construct a full digital business blueprint in five structured steps and immediately test
-          it in the Digital Twin Simulator.
-        </p>
+    <div className="space-y-6">
+      {/* Editorial Header */}
+      <header className="pb-5 border-b border-[var(--color-border)] flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-1.5 min-w-0 max-w-2xl">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
+            <span className="font-semibold text-[var(--color-analytical)]">
+              Venture Architect
+            </span>
+            <span>/</span>
+            <span className="font-mono-num">
+              Step {step + 1} of {STEPS.length} ({progressPct}%)
+            </span>
+            {initialDraft && <StatusBadge tone="accent">Seeded from Opportunity</StatusBadge>}
+          </div>
+          <h1 className="nexora-page-title text-[var(--color-text-primary)]">
+            Guided Business Builder
+          </h1>
+          <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
+            Construct a full venture blueprint in five structured steps with real-time unit
+            economics preview, then test it inside the Digital Twin Simulator.
+          </p>
+        </div>
+
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => onSaveDraft(buildPlanObject())}
+          className="shrink-0 self-start lg:self-auto"
+        >
+          <Save className="h-3.5 w-3.5" />
+          <span>Save Draft Now</span>
+        </Button>
       </header>
 
-      {/* Step Indicator */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-        {STEPS.map((label, idx) => (
-          <button
-            key={label}
-            type="button"
-            onClick={() => {
-              if (idx <= step || validateStep(idx)) setStep(idx);
-            }}
-            className={`px-3 py-2.5 rounded-lg border text-xs font-medium text-left transition-colors ${
-              step === idx
-                ? 'border-[#7957FF] bg-[#7957FF]/12 text-[#7957FF] dark:text-[#F7F8FC]'
-                : idx < step
-                  ? 'border-[#31C48D]/40 bg-[#31C48D]/10 text-[#31C48D]'
-                  : 'border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] text-slate-500 dark:text-[#8992AA]'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+      {/* Progress & Step Navigation */}
+      <div className="space-y-2.5">
+        <div
+          aria-hidden="true"
+          className="h-1 w-full rounded-full bg-[var(--color-surface-secondary)] overflow-hidden"
+        >
+          <div
+            className="h-full bg-[var(--color-accent)] transition-[width] duration-200"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+
+        <nav
+          aria-label="Business Builder steps"
+          className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2"
+        >
+          {STEPS.map((label, idx) => {
+            const active = step === idx;
+            const completed = idx < step;
+            return (
+              <button
+                key={label}
+                type="button"
+                aria-current={active ? 'step' : undefined}
+                onClick={() => {
+                  if (idx <= step || validateStep(idx)) setStep(idx);
+                }}
+                className={`min-h-[40px] px-3 py-2 rounded-[var(--radius-md)] border text-xs font-medium text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  active
+                    ? 'border-[var(--color-accent)] bg-[var(--color-accent-subtle)] text-[var(--color-text-primary)] font-semibold'
+                    : completed
+                      ? 'border-[var(--color-positive-border)] bg-[var(--color-positive-subtle)] text-[var(--color-positive)]'
+                      : 'border-[var(--color-border)] bg-[var(--color-surface-primary)] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
+                }`}
+              >
+                <span className="truncate">{label}</span>
+                {completed && <Check className="h-3.5 w-3.5 shrink-0" />}
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
-      {/* Step Content Card */}
-      <section className="rounded-xl border border-slate-200 dark:border-[#242B4D] bg-white dark:bg-[#10152B] p-6 space-y-6">
-        {step === 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="space-y-1 block">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Business Name
-              </span>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Industry
-              </span>
-              <input
-                type="text"
-                value={industry}
-                onChange={(e) => setIndustry(e.target.value)}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Business Model Type
-              </span>
-              <select
-                value={businessType}
-                onChange={(e) => setBusinessType(e.target.value as BusinessType)}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              >
-                <option value="Online">Online</option>
-                <option value="Physical">Physical</option>
-                <option value="Hybrid">Hybrid</option>
-              </select>
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Primary Unit Sold (e.g., cup, order, subscription)
-              </span>
-              <input
-                type="text"
-                value={unitLabel}
-                onChange={(e) => setUnitLabel(e.target.value)}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              />
-            </label>
-            <label className="space-y-1 block sm:col-span-2">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Products or Services
-              </span>
-              <input
-                type="text"
-                value={productsOrServices}
-                onChange={(e) => setProductsOrServices(e.target.value)}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              />
-            </label>
-            <label className="space-y-1 block sm:col-span-2">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Target Customer
-              </span>
-              <input
-                type="text"
-                value={targetCustomer}
-                onChange={(e) => setTargetCustomer(e.target.value)}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              />
-            </label>
-            <label className="space-y-1 block sm:col-span-2">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Concept Summary
-              </span>
-              <textarea
-                rows={2}
-                value={conceptSummary}
-                onChange={(e) => setConceptSummary(e.target.value)}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              />
-            </label>
-          </div>
-        )}
-
-        {step === 1 && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="space-y-1 block">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Monthly Production Capacity ({unitLabel}s)
-              </span>
-              <input
-                type="number"
-                min={1}
-                value={productionCapacity}
-                onChange={(e) => setProductionCapacity(Math.max(1, Number(e.target.value) || 1))}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Number of Employees
-              </span>
-              <input
-                type="number"
-                min={1}
-                value={employeeCount}
-                onChange={(e) => setEmployeeCount(Math.max(1, Number(e.target.value) || 1))}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              />
-            </label>
-            <label className="space-y-1 block sm:col-span-2">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Supplier Information
-              </span>
-              <input
-                type="text"
-                value={supplierInfo}
-                onChange={(e) => setSupplierInfo(e.target.value)}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Operating Schedule
-              </span>
-              <input
-                type="text"
-                value={operatingSchedule}
-                onChange={(e) => setOperatingSchedule(e.target.value)}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Location & Distribution Model
-              </span>
-              <input
-                type="text"
-                value={`${location} · ${distributionModel}`}
-                onChange={(e) => {
-                  const parts = e.target.value.split('·');
-                  setLocation((parts[0] ?? '').trim());
-                  if (parts[1]) setDistributionModel(parts[1].trim());
-                }}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#7957FF]"
-              />
-            </label>
-          </div>
-        )}
-
-        {step === 2 && (
-          <div className="space-y-6">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <label className="space-y-1 block">
-                <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                  Starting Capital (EGP)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step={1000}
-                  value={availableCapital}
-                  onChange={(e) => setAvailableCapital(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                  Equipment Costs (EGP)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step={500}
-                  value={equipment}
-                  onChange={(e) => setEquipment(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                  Initial Raw Materials (EGP)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step={500}
-                  value={rawMaterialsCap}
-                  onChange={(e) => setRawMaterialsCap(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                  Setup & Other Costs (EGP)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step={500}
-                  value={setupCosts}
-                  onChange={(e) => setSetupCosts(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                  Operations Working Buffer (EGP)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step={500}
-                  value={operationsBuffer}
-                  onChange={(e) => setOperationsBuffer(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                  Emergency Reserve (EGP)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step={500}
-                  value={emergencyReserve}
-                  onChange={(e) => setEmergencyReserve(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-                />
-              </label>
-            </div>
-
-            <div className="pt-4 border-t border-slate-100 dark:border-[#242B4D] grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <label className="space-y-1 block">
-                <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                  Monthly Rent (EGP)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  value={rentExpenses}
-                  onChange={(e) => setRentExpenses(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                  Monthly Salaries / Labor (EGP)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  value={laborExpenses}
-                  onChange={(e) => setLaborExpenses(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                  Monthly Marketing (EGP)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  value={monthlyMarketingBudget}
-                  onChange={(e) =>
-                    setMonthlyMarketingBudget(Math.max(0, Number(e.target.value) || 0))
-                  }
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                  Utilities (EGP/mo)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  value={utilitiesExpenses}
-                  onChange={(e) => setUtilitiesExpenses(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                  Transport & Other (EGP/mo)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  value={transportationExpenses}
-                  onChange={(e) =>
-                    setTransportationExpenses(Math.max(0, Number(e.target.value) || 0))
-                  }
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                  Unit Raw Material Cost / {unitLabel} (EGP)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step={0.5}
-                  value={unitRawMaterialCost}
-                  onChange={(e) =>
-                    setUnitRawMaterialCost(Math.max(0, Number(e.target.value) || 0))
-                  }
-                  className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-                />
-              </label>
-            </div>
-          </div>
-        )}
-
-        {step === 3 && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="space-y-1 block">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Selling Price per {unitLabel} (EGP)
-              </span>
-              <input
-                type="number"
-                min={1}
-                step={1}
-                value={sellingPrice}
-                onChange={(e) => setSellingPrice(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-              />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Expected Monthly Sales Volume ({unitLabel}s)
-              </span>
-              <input
-                type="number"
-                min={0}
-                step={10}
-                value={monthlySalesVolume}
-                onChange={(e) =>
-                  setMonthlySalesVolume(Math.max(0, Number(e.target.value) || 0))
-                }
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-              />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Expected Monthly Growth Assumption (%)
-              </span>
-              <input
-                type="number"
-                min={-10}
-                max={25}
-                step={0.5}
-                value={demandGrowthRatePct}
-                onChange={(e) => setDemandGrowthRatePct(Number(e.target.value) || 0)}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-white"
-              />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-xs font-medium text-slate-600 dark:text-[#8992AA]">
-                Revenue Streams
-              </span>
-              <input
-                type="text"
-                value={revenueStreams}
-                onChange={(e) => setRevenueStreams(e.target.value)}
-                className="w-full rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-300 dark:border-[#242B4D] px-3 py-2 text-sm text-slate-900 dark:text-white"
-              />
-            </label>
-          </div>
-        )}
-
-        {step === 4 && (
-          <div className="space-y-5">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#31C48D]">
-              <CheckCircle2 className="h-4 w-4" />
-              <span>Blueprint Ready — Mathematical Preview</span>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D]">
-                <p className="text-[11px] text-slate-400">Startup Outlay</p>
-                <p className="mt-1 text-base font-bold font-mono-num text-slate-900 dark:text-white">
-                  {formatEGP(previewFin.totalStartupCost)}
-                </p>
-                <p className="text-[11px] text-slate-500 font-mono-num">
-                  Buffer: {formatEGP(previewFin.remainingCapital)}
+      {/* Main 8 / 4 Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Step Form Card */}
+        <LedgerCard className="lg:col-span-8 p-5 sm:p-6 space-y-6">
+          {step === 0 && (
+            <div className="space-y-5">
+              <div className="pb-3 border-b border-[var(--color-border)]">
+                <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                  Core Identity & Market Positioning
+                </h2>
+                <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+                  Define what the venture sells, its operating footprint, and its unit of measure.
                 </p>
               </div>
-              <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D]">
-                <p className="text-[11px] text-slate-400">Projected Revenue</p>
-                <p className="mt-1 text-base font-bold font-mono-num text-[#35D8F2]">
-                  {formatEGP(previewFin.monthlyRevenue)}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bb-name"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Business Name
+                  </label>
+                  <InputField
+                    id="bb-name"
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bb-industry"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Industry
+                  </label>
+                  <InputField
+                    id="bb-industry"
+                    type="text"
+                    value={industry}
+                    onChange={(e) => setIndustry(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bb-type"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Business Model Type
+                  </label>
+                  <SelectField
+                    id="bb-type"
+                    value={businessType}
+                    onChange={(e) => setBusinessType(e.target.value as BusinessType)}
+                  >
+                    <option value="Online">Online</option>
+                    <option value="Physical">Physical</option>
+                    <option value="Hybrid">Hybrid</option>
+                  </SelectField>
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bb-unit"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Primary Unit Sold (e.g., cup, order, subscription)
+                  </label>
+                  <InputField
+                    id="bb-unit"
+                    type="text"
+                    value={unitLabel}
+                    onChange={(e) => setUnitLabel(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label
+                    htmlFor="bb-products"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Products or Services
+                  </label>
+                  <InputField
+                    id="bb-products"
+                    type="text"
+                    value={productsOrServices}
+                    onChange={(e) => setProductsOrServices(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label
+                    htmlFor="bb-customer"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Target Customer
+                  </label>
+                  <InputField
+                    id="bb-customer"
+                    type="text"
+                    value={targetCustomer}
+                    onChange={(e) => setTargetCustomer(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label
+                    htmlFor="bb-summary"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Concept Summary
+                  </label>
+                  <textarea
+                    id="bb-summary"
+                    rows={3}
+                    value={conceptSummary}
+                    onChange={(e) => setConceptSummary(e.target.value)}
+                    className="w-full rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border-interactive)] px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-[var(--color-accent)] transition-colors"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {step === 1 && (
+            <div className="space-y-5">
+              <div className="pb-3 border-b border-[var(--color-border)]">
+                <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                  Capacity, Staffing & Supply Logistics
+                </h2>
+                <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+                  Configure throughput limits, team size, vendors, and fulfillment geography.
                 </p>
               </div>
-              <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D]">
-                <p className="text-[11px] text-slate-400">Projected Net Profit</p>
-                <p
-                  className={`mt-1 text-base font-bold font-mono-num ${
-                    previewFin.netProfit >= 0 ? 'text-[#31C48D]' : 'text-[#FF657A]'
-                  }`}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bb-capacity"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Monthly Production Capacity ({unitLabel}s)
+                  </label>
+                  <InputField
+                    id="bb-capacity"
+                    type="number"
+                    min={1}
+                    value={productionCapacity}
+                    onChange={(e) =>
+                      setProductionCapacity(Math.max(1, Number(e.target.value) || 1))
+                    }
+                    className="font-mono-num"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bb-staff"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Number of Employees
+                  </label>
+                  <InputField
+                    id="bb-staff"
+                    type="number"
+                    min={1}
+                    value={employeeCount}
+                    onChange={(e) => setEmployeeCount(Math.max(1, Number(e.target.value) || 1))}
+                    className="font-mono-num"
+                  />
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label
+                    htmlFor="bb-supplier"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Supplier Information
+                  </label>
+                  <InputField
+                    id="bb-supplier"
+                    type="text"
+                    value={supplierInfo}
+                    onChange={(e) => setSupplierInfo(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bb-schedule"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Operating Schedule
+                  </label>
+                  <InputField
+                    id="bb-schedule"
+                    type="text"
+                    value={operatingSchedule}
+                    onChange={(e) => setOperatingSchedule(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bb-location"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Operating Location
+                  </label>
+                  <InputField
+                    id="bb-location"
+                    type="text"
+                    value={location}
+                    onChange={(e) => setLocation(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label
+                    htmlFor="bb-dist"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Distribution Model
+                  </label>
+                  <InputField
+                    id="bb-dist"
+                    type="text"
+                    value={distributionModel}
+                    onChange={(e) => setDistributionModel(e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {step === 2 && (
+            <div className="space-y-6">
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--color-border)]">
+                  <div>
+                    <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                      Startup Capital & Allocation
+                    </h2>
+                    <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+                      Allocate initial capital across equipment, inventory, setup, and buffer.
+                    </p>
+                  </div>
+                  <StatusBadge
+                    tone={previewFin.remainingCapital >= 0 ? 'positive' : 'danger'}
+                    className="font-mono-num"
+                  >
+                    Buffer: {formatEGP(previewFin.remainingCapital, true)}
+                  </StatusBadge>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="space-y-1.5 sm:col-span-2 lg:col-span-3">
+                    <label
+                      htmlFor="bb-cap-avail"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Starting Capital (EGP)
+                    </label>
+                    <InputField
+                      id="bb-cap-avail"
+                      type="number"
+                      min={0}
+                      step={1000}
+                      value={availableCapital}
+                      onChange={(e) =>
+                        setAvailableCapital(Math.max(0, Number(e.target.value) || 0))
+                      }
+                      className="font-mono-num sm:max-w-xs"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="bb-cap-equip"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Equipment Costs (EGP)
+                    </label>
+                    <InputField
+                      id="bb-cap-equip"
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={equipment}
+                      onChange={(e) => setEquipment(Math.max(0, Number(e.target.value) || 0))}
+                      className="font-mono-num"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="bb-cap-raw"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Initial Raw Materials (EGP)
+                    </label>
+                    <InputField
+                      id="bb-cap-raw"
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={rawMaterialsCap}
+                      onChange={(e) =>
+                        setRawMaterialsCap(Math.max(0, Number(e.target.value) || 0))
+                      }
+                      className="font-mono-num"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="bb-cap-setup"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Setup & Other Costs (EGP)
+                    </label>
+                    <InputField
+                      id="bb-cap-setup"
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={setupCosts}
+                      onChange={(e) => setSetupCosts(Math.max(0, Number(e.target.value) || 0))}
+                      className="font-mono-num"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="bb-cap-ops"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Operations Buffer (EGP)
+                    </label>
+                    <InputField
+                      id="bb-cap-ops"
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={operationsBuffer}
+                      onChange={(e) =>
+                        setOperationsBuffer(Math.max(0, Number(e.target.value) || 0))
+                      }
+                      className="font-mono-num"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="bb-cap-mkt"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Launch Marketing (EGP)
+                    </label>
+                    <InputField
+                      id="bb-cap-mkt"
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={launchMarketing}
+                      onChange={(e) =>
+                        setLaunchMarketing(Math.max(0, Number(e.target.value) || 0))
+                      }
+                      className="font-mono-num"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="bb-cap-res"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Emergency Reserve (EGP)
+                    </label>
+                    <InputField
+                      id="bb-cap-res"
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={emergencyReserve}
+                      onChange={(e) =>
+                        setEmergencyReserve(Math.max(0, Number(e.target.value) || 0))
+                      }
+                      className="font-mono-num"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-5 border-t border-[var(--color-border)] space-y-4">
+                <h3 className="nexora-section-title text-[var(--color-text-primary)]">
+                  Recurring Monthly & Unit Operating Costs
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="bb-rent"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Monthly Rent (EGP)
+                    </label>
+                    <InputField
+                      id="bb-rent"
+                      type="number"
+                      min={0}
+                      value={rentExpenses}
+                      onChange={(e) => setRentExpenses(Math.max(0, Number(e.target.value) || 0))}
+                      className="font-mono-num"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="bb-labor"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Monthly Salaries / Labor (EGP)
+                    </label>
+                    <InputField
+                      id="bb-labor"
+                      type="number"
+                      min={0}
+                      value={laborExpenses}
+                      onChange={(e) => setLaborExpenses(Math.max(0, Number(e.target.value) || 0))}
+                      className="font-mono-num"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="bb-mkt"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Monthly Marketing (EGP)
+                    </label>
+                    <InputField
+                      id="bb-mkt"
+                      type="number"
+                      min={0}
+                      value={monthlyMarketingBudget}
+                      onChange={(e) =>
+                        setMonthlyMarketingBudget(Math.max(0, Number(e.target.value) || 0))
+                      }
+                      className="font-mono-num"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="bb-util"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Utilities (EGP/mo)
+                    </label>
+                    <InputField
+                      id="bb-util"
+                      type="number"
+                      min={0}
+                      value={utilitiesExpenses}
+                      onChange={(e) =>
+                        setUtilitiesExpenses(Math.max(0, Number(e.target.value) || 0))
+                      }
+                      className="font-mono-num"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="bb-trans"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Transport & Other (EGP/mo)
+                    </label>
+                    <InputField
+                      id="bb-trans"
+                      type="number"
+                      min={0}
+                      value={transportationExpenses}
+                      onChange={(e) =>
+                        setTransportationExpenses(Math.max(0, Number(e.target.value) || 0))
+                      }
+                      className="font-mono-num"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="bb-unitcost"
+                      className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                    >
+                      Unit Raw Material Cost / {unitLabel} (EGP)
+                    </label>
+                    <InputField
+                      id="bb-unitcost"
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      value={unitRawMaterialCost}
+                      onChange={(e) =>
+                        setUnitRawMaterialCost(Math.max(0, Number(e.target.value) || 0))
+                      }
+                      className="font-mono-num"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {step === 3 && (
+            <div className="space-y-5">
+              <div className="pb-3 border-b border-[var(--color-border)]">
+                <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+                  Pricing & Demand Trajectory
+                </h2>
+                <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+                  Set baseline unit economics, initial sales run-rate, and monthly growth rate.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bb-price"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Selling Price per {unitLabel} (EGP)
+                  </label>
+                  <InputField
+                    id="bb-price"
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={sellingPrice}
+                    onChange={(e) => setSellingPrice(Math.max(0, Number(e.target.value) || 0))}
+                    className="font-mono-num"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bb-volume"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Expected Monthly Sales Volume ({unitLabel}s)
+                  </label>
+                  <InputField
+                    id="bb-volume"
+                    type="number"
+                    min={0}
+                    step={10}
+                    value={monthlySalesVolume}
+                    onChange={(e) =>
+                      setMonthlySalesVolume(Math.max(0, Number(e.target.value) || 0))
+                    }
+                    className="font-mono-num"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bb-growth"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Expected Monthly Growth Assumption (%)
+                  </label>
+                  <InputField
+                    id="bb-growth"
+                    type="number"
+                    min={-10}
+                    max={25}
+                    step={0.5}
+                    value={demandGrowthRatePct}
+                    onChange={(e) => setDemandGrowthRatePct(Number(e.target.value) || 0)}
+                    className="font-mono-num"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bb-streams"
+                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                  >
+                    Revenue Streams
+                  </label>
+                  <InputField
+                    id="bb-streams"
+                    type="text"
+                    value={revenueStreams}
+                    onChange={(e) => setRevenueStreams(e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {step === 4 && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--color-border)]">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--color-positive)]">
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>Blueprint Ready — Final Executive Verification</span>
+                </div>
+                <StatusBadge tone="neutral">{businessType} Model</StatusBadge>
+              </div>
+
+              <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-4 grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div>
+                  <p className="nexora-label">Startup Outlay</p>
+                  <p className="mt-1 text-base font-bold font-mono-num text-[var(--color-text-primary)]">
+                    {formatEGP(previewFin.totalStartupCost)}
+                  </p>
+                  <p className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+                    Buffer: {formatEGP(previewFin.remainingCapital)}
+                  </p>
+                </div>
+                <div>
+                  <p className="nexora-label">Projected Revenue</p>
+                  <p className="mt-1 text-base font-bold font-mono-num text-[var(--color-analytical)]">
+                    {formatEGP(previewFin.monthlyRevenue)}
+                  </p>
+                </div>
+                <div>
+                  <p className="nexora-label">Projected Net Profit</p>
+                  <p
+                    className={`mt-1 text-base font-bold font-mono-num ${
+                      previewFin.netProfit >= 0
+                        ? 'text-[var(--color-positive)]'
+                        : 'text-[var(--color-danger)]'
+                    }`}
+                  >
+                    {formatEGP(previewFin.netProfit, true)}
+                  </p>
+                  <p className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+                    Margin: {formatPercent(previewFin.profitMarginPct)}
+                  </p>
+                </div>
+                <div>
+                  <p className="nexora-label">Break-Even Point</p>
+                  <p className="mt-1 text-base font-bold font-mono-num text-[var(--color-text-primary)]">
+                    {previewFin.breakEvenUnits !== null
+                      ? `${previewFin.breakEvenUnits} ${unitLabel}s/mo`
+                      : 'Unviable'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-2">
+                <div className="space-y-1">
+                  <p className="nexora-label">Venture & Footprint</p>
+                  <p className="text-[var(--color-text-primary)] font-medium">
+                    {name} · {industry}
+                  </p>
+                  <p className="text-[var(--color-text-secondary)]">
+                    {location} · {operatingSchedule}
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <p className="nexora-label">Operations & Distribution</p>
+                  <p className="text-[var(--color-text-primary)] font-medium">
+                    Capacity {productionCapacity} {unitLabel}s/mo · {employeeCount} staff
+                  </p>
+                  <p className="text-[var(--color-text-secondary)]">{distributionModel}</p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {validationError && <ErrorBanner title="Validation Required" message={validationError} />}
+
+          {/* Wizard Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[var(--color-border)]">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" size="sm" onClick={() => onSaveDraft(buildPlanObject())}>
+                <Save className="h-3.5 w-3.5" />
+                <span>Save Draft</span>
+              </Button>
+              {step > 0 && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setStep((s) => Math.max(0, s - 1))}
                 >
-                  {formatEGP(previewFin.netProfit, true)}
-                </p>
-                <p className="text-[11px] text-slate-500 font-mono-num">
-                  Margin: {formatPercent(previewFin.profitMarginPct)}
-                </p>
-              </div>
-              <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#141A35] border border-slate-200 dark:border-[#242B4D]">
-                <p className="text-[11px] text-slate-400">Break-Even Point</p>
-                <p className="mt-1 text-base font-bold font-mono-num text-slate-900 dark:text-white">
-                  {previewFin.breakEvenUnits !== null
-                    ? `${previewFin.breakEvenUnits} ${unitLabel}s/mo`
-                    : 'Unviable'}
-                </p>
-              </div>
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <span>Previous Step</span>
+                </Button>
+              )}
             </div>
-            <p className="text-xs text-slate-500 dark:text-[#8992AA]">
-              {name} · {industry} ({businessType}) · {location} · Capacity: {productionCapacity}{' '}
-              {unitLabel}s/mo · Staff: {employeeCount}
-            </p>
-          </div>
-        )}
 
-        {validationError && (
-          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 flex items-center gap-2 text-xs text-rose-500 dark:text-rose-300">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{validationError}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {step < 4 ? (
+                <Button variant="primary" size="sm" onClick={() => validateStep(step + 1)}>
+                  <span>Continue</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => onGenerateAndLaunch(buildPlanObject(), false)}
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--color-accent)]" />
+                    <span>Generate Business Model</span>
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => onGenerateAndLaunch(buildPlanObject(), true)}
+                  >
+                    <Cpu className="h-3.5 w-3.5" />
+                    <span>Launch Digital Twin</span>
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
-        )}
+        </LedgerCard>
 
-        {/* Wizard Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-200 dark:border-[#242B4D]">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onSaveDraft(buildPlanObject())}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-[#242B4D] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#141A35]"
-            >
-              <Save className="h-3.5 w-3.5" />
-              <span>Save Draft</span>
-            </button>
-            {step > 0 && (
-              <button
-                type="button"
-                onClick={() => setStep((s) => Math.max(0, s - 1))}
-                className="inline-flex items-center gap-1 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-[#242B4D] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#141A35]"
+        {/* Live Telemetry Rail */}
+        <LedgerCard variant="inset" className="lg:col-span-4 p-5 space-y-4 lg:sticky lg:top-20">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--color-border)]">
+            <div className="min-w-0">
+              <p className="nexora-label">Live Blueprint Preview</p>
+              <h3 className="nexora-card-title text-[var(--color-text-primary)] truncate mt-0.5">
+                {name.trim() || 'Untitled Venture'}
+              </h3>
+            </div>
+            <StatusBadge tone={riskTone} className="font-mono-num shrink-0">
+              Risk {previewFin.overallRiskScore}/100
+            </StatusBadge>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-1 gap-3 text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1.5 border-b border-[var(--color-border)]">
+              <span className="text-[var(--color-text-muted)]">Monthly Revenue</span>
+              <span className="font-mono-num font-semibold text-[var(--color-analytical)]">
+                {formatEGP(previewFin.monthlyRevenue)}
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1.5 border-b border-[var(--color-border)]">
+              <span className="text-[var(--color-text-muted)]">Net Profit</span>
+              <span
+                className={`font-mono-num font-semibold ${
+                  previewFin.netProfit >= 0
+                    ? 'text-[var(--color-positive)]'
+                    : 'text-[var(--color-danger)]'
+                }`}
               >
-                <ChevronLeft className="h-3.5 w-3.5" />
-                <span>Previous Step</span>
-              </button>
-            )}
+                {formatEGP(previewFin.netProfit, true)} ({formatPercent(previewFin.profitMarginPct)})
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1.5 border-b border-[var(--color-border)]">
+              <span className="text-[var(--color-text-muted)]">Startup Outlay</span>
+              <span className="font-mono-num font-semibold text-[var(--color-text-primary)]">
+                {formatEGP(previewFin.totalStartupCost)}
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1.5 border-b border-[var(--color-border)]">
+              <span className="text-[var(--color-text-muted)]">Unallocated Buffer</span>
+              <span
+                className={`font-mono-num font-semibold ${
+                  previewFin.remainingCapital >= 0
+                    ? 'text-[var(--color-positive)]'
+                    : 'text-[var(--color-danger)]'
+                }`}
+              >
+                {formatEGP(previewFin.remainingCapital, true)}
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1.5 border-b border-[var(--color-border)]">
+              <span className="text-[var(--color-text-muted)]">Break-Even Volume</span>
+              <span className="font-mono-num font-semibold text-[var(--color-text-primary)]">
+                {previewFin.breakEvenUnits !== null
+                  ? `${previewFin.breakEvenUnits} ${unitLabel}s/mo`
+                  : 'Unviable'}
+              </span>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {step < 4 ? (
-              <button
-                type="button"
-                onClick={() => validateStep(step + 1)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#7957FF] hover:bg-[#6642F0] text-white text-xs font-semibold"
-              >
-                <span>Continue</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onGenerateAndLaunch(buildPlanObject(), false)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#7957FF]/40 bg-[#7957FF]/12 text-[#7957FF] dark:text-[#B6A6FF] text-xs font-semibold"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>Generate Business Model</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onGenerateAndLaunch(buildPlanObject(), true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-gradient-to-r from-[#7957FF] to-[#35D8F2] text-white text-xs font-semibold"
-                >
-                  <Cpu className="h-3.5 w-3.5" />
-                  <span>Launch Digital Twin</span>
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-      </section>
+          <p className="text-[11px] text-[var(--color-text-muted)] leading-relaxed">
+            Calculated live from step inputs using NEXORA&apos;s core financial engine ({defaultTaxRatePct}% default tax rate).
+          </p>
+        </LedgerCard>
+      </div>
     </div>
   );
 };
-
