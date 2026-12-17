@@ -20,6 +20,7 @@
     "android:sync": "cap sync android",
     "worker:dev": "wrangler dev",
     "worker:deploy": "wrangler deploy",
+    "worker:types": "wrangler types worker/src/worker-configuration.d.ts",
     "worker:check": "tsc -p worker/tsconfig.json --noEmit && wrangler deploy --dry-run"
   },
   "dependencies": {

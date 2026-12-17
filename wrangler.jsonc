@@ -2,10 +2,17 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "nexora-ai-backend",
   "main": "worker/src/index.ts",
-  "compatibility_date": "2026-12-01",
+  "compatibility_date": "2026-12-17",
   "workers_dev": true,
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true
+    }
   },
   "vars": {
     "GEMINI_PRIMARY_MODEL": "gemini-4-hydrogen",

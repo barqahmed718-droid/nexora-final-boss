@@ -1,10 +1,6 @@
-export interface Env {
+export type Env = Cloudflare.Env & {
   GEMINI_API_KEY?: string;
-  GEMINI_PRIMARY_MODEL?: string;
-  GEMINI_FALLBACK_MODEL?: string;
-  APP_URL?: string;
-  CORS_ALLOWED_ORIGINS?: string;
-}
+};
 
 export interface TelemetryEntry {
   requestId: string;

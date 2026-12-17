@@ -10,7 +10,8 @@ NEXORA separates the user interface from the AI backend so UI iterations never r
 - **12 Views & Engine:** All UI views (`src/components/views/*`) and deterministic financial modeling (`src/engine/financialEngine.ts`) run locally on the client device with `localStorage` persistence (`nexora_v2_*`).
 
 ### Backend Layer (`worker/` — Cloudflare Workers)
-- **Entry & Config:** `wrangler.jsonc` targets `worker/src/index.ts` (`compatibility_date: 2026-12-01`).
+- **Entry & Config:** `wrangler.jsonc` targets `worker/src/index.ts` (`compatibility_date: 2026-12-17`, Cloudflare Observability `logs` + `traces` enabled).
+- **Live URL:** `https://nexora-ai-backend.barqahmed718.workers.dev`
 - **Modules:**
   - `worker/src/index.ts` — Fetch router (`/api/health`, `/api/discover`, `/api/advisor`), 1.5 MiB body-size check, JSON validation, 404 handling.
   - `worker/src/cors.ts` — Origin allowlist for Capacitor (`https://localhost`, `http://localhost`, `capacitor://localhost`, `ionic://localhost`), local dev IPs, `APP_URL`, `CORS_ALLOWED_ORIGINS`, and the Worker's own origin.
@@ -37,10 +38,11 @@ For local `wrangler dev` testing only, copy `.dev.vars.example` to `.dev.vars` (
 
 ### Deploy Backend
 ```powershell
+npm.cmd run worker:types
 npm.cmd run worker:check
 npm.cmd run worker:deploy
 ```
-Wrangler outputs your public HTTPS Worker URL (for example, `https://nexora-ai-backend.<subdomain>.workers.dev`).
+Wrangler deploys to the public HTTPS Worker URL (`https://nexora-ai-backend.barqahmed718.workers.dev`).
 
 ---
 
@@ -48,7 +50,7 @@ Wrangler outputs your public HTTPS Worker URL (for example, `https://nexora-ai-b
 
 Set the deployed Worker URL in gitignored `.env.android` (or pass `$env:VITE_API_BASE_URL` in PowerShell before building Android):
 ```dotenv
-VITE_API_BASE_URL="https://nexora-ai-backend.<subdomain>.workers.dev"
+VITE_API_BASE_URL="https://nexora-ai-backend.barqahmed718.workers.dev"
 ```
 - Normal web dev (`npm.cmd run dev`) continues using same-origin `/api` cleanly.
 - Production Android builds embed `VITE_API_BASE_URL` automatically so users do not need to enter a server URL in Settings.
