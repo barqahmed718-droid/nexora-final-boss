@@ -200,6 +200,7 @@ export async function handleDiscover(
     const riskTolerance = sanitizeText(body.riskTolerance, 40) || 'Moderate';
     const businessType = sanitizeText(body.businessType, 40) || 'Hybrid';
     const goalHorizon = sanitizeText(body.goalHorizon, 40) || 'Long-term';
+    const responseLanguage = body.language === 'ar' ? 'ar' : 'en';
 
     if (!skills || !interests) {
       logAiTelemetry({
@@ -238,6 +239,11 @@ Requirements:
 2. Ensure costCategories (equipment, rawMaterials, setupCosts, operations, marketing, emergencyReserve) sum closely to estimatedStartupCapital.
 3. Provide complete monthly operating expense assumptions (laborExpenses, rentExpenses, utilitiesExpenses, transportationExpenses, monthlyMarketingBudget) and unit economics (sellingPrice, unitRawMaterialCost, monthlySalesVolume, productionCapacity).
 4. NEVER fabricate real-time market research or claim estimates are verified market facts. Explicitly distinguish between user-provided inputs and illustrative planning assumptions.
+${
+  responseLanguage === 'ar'
+    ? `5. LANGUAGE REQUIREMENT: Write methodologySummary, title, sector, unitLabel, concept, whyItMatches, potentialProfitRange, revenueAssumptions.rationale, mainRisks, requiredResources, assumptionsDisclaimer, and dataSourcesNote in clear, professional Modern Standard Arabic. CRITICAL: Keep enum fields businessType ("Online", "Physical", or "Hybrid") and operationalComplexity, modeledRiskLevel, competitionLevel ("Low", "Moderate", or "High") in exact English enum strings.\n`
+    : ''
+}
 `;
 
     backendPrepMs = Number((performance.now() - tReqStart).toFixed(2));
@@ -249,7 +255,9 @@ Requirements:
       primaryTimeoutMs: DISCOVER_PRIMARY_TIMEOUT_MS,
       payload: {
         systemInstruction:
-          'You are a grounded enterprise venture modeling assistant. Return valid JSON strictly matching the schema. All numbers are illustrative planning assumptions, never verified market research.',
+          responseLanguage === 'ar'
+            ? 'You are a grounded enterprise venture modeling assistant. Return valid JSON strictly matching the schema. Write all descriptive narrative text in clear Modern Standard Arabic while preserving exact English enum literals ("Online"/"Physical"/"Hybrid" and "Low"/"Moderate"/"High"). All numbers are illustrative planning assumptions, never verified market research.'
+            : 'You are a grounded enterprise venture modeling assistant. Return valid JSON strictly matching the schema. All numbers are illustrative planning assumptions, never verified market research.',
         prompt,
         maxOutputTokens: 12288,
         responseMimeType: 'application/json',

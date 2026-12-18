@@ -19,3 +19,4 @@ android/
 
 # Local AI / MCP tooling state
 .serena/
+tests/fixtures/*backup*.json

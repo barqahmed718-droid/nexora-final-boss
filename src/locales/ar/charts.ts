@@ -1,0 +1,97 @@
+import type { WidenLocale } from '../../i18n/types';
+import type { enCharts } from '../en/charts';
+
+export const arCharts = {
+  common: {
+    clear: 'مسح',
+    revenue: 'الإيرادات',
+    expenses: 'المصروفات',
+    totalExpenses: 'إجمالي المصروفات',
+    totalCosts: 'إجمالي التكاليف (شاملة الضريبة)',
+    cost: 'التكلفة (شاملة الضريبة)',
+    netOutcome: 'صافي النتيجة',
+    endingCash: 'النقدية الختامية',
+    allocated: 'المخصّص',
+    breakEven: 'نقطة التعادل',
+    activeVol: 'الحجم النشط',
+    revShort: 'إيراد',
+    expShort: 'مصروف',
+    costShort: 'التدفق الخارج',
+    netShort: 'صافي',
+    cashShort: 'نقدية',
+    opProfitShort: 'ربح تشغيلي',
+    lowShort: 'الأدنى',
+    highShort: 'الأعلى',
+  },
+  revenueVsExpenses: {
+    empty: 'لا تتوفر بيانات توقعات شهرية.',
+    ariaLabel: 'رسم بياني لمقارنة الإيرادات والمصروفات على مدار 12 شهراً',
+    itemAria: '{{label}}: الإيرادات {{revenue}}، المصروفات {{expenses}}',
+    hint: 'المس أو مرّر على أي شهر للفحص',
+  },
+  profitTrend: {
+    empty: 'لا يتوفر مسار ربح شهري.',
+    ariaLabel: 'مخطط مسار صافي الربح الشهري لمدة 12 شهراً',
+    itemAria: '{{label}}: صافي الربح {{profit}}',
+    legendLabel: 'مسار صافي الربح الشهري (وفق النمو التراكمي للطلب)',
+    hint: 'المس أو مرّر على نقطة',
+  },
+  capitalDonut: {
+    empty: 'لم يتم تخصيص رأس المال التأسيسي بعد.',
+    sharePct: 'حصة {{pct}}%',
+    itemAria: '{{label}}: {{amount}} ({{share}}%)',
+  },
+  radar: {
+    ariaLabel: 'مخطط رادار كفاءة الأداء الخماسي',
+    axes: {
+      profitability: 'الربحية',
+      grossMargin: 'الهامش الإجمالي',
+      liquidity: 'السيولة',
+      capacityFit: 'ملاءمة الطاقة',
+      riskControl: 'ضبط المخاطر',
+    },
+    scoreOutOf100: '{{label}}: {{score}} من 100',
+  },
+  riskDist: {
+    empty: 'لم يتم تهيئة عوامل تقييم المخاطر.',
+    itemAria: '{{category}}: {{score}} من 25',
+    detail: '{{title}} · الاحتمال: {{likelihood}} × الأثر: {{impact}}',
+  },
+  scenarioComp: {
+    empty: 'لا توجد سيناريوهات للمقارنة.',
+    itemAria: '{{name}}: إيراد {{revenue}}، تكلفة {{expenses}}، صافي {{netProfit}}',
+  },
+  breakEven: {
+    empty: 'أدخل سعر البيع والتكاليف لرسم منحنى نقطة التعادل.',
+    ariaLabel: 'منحنى التكلفة والحجم والربح ونقطة التعادل',
+    badge: 'تعادل {{units}} {{unit}}',
+    hint: 'المس أو اسحب على المنحنى لفحص ربحية الوحدة',
+    unitsCount: '{{count}} {{unit}}',
+  },
+  sensitivity: {
+    empty: 'لم تُحسب متغيرات تحليل الحساسية.',
+    itemAria: '{{label}}: من {{min}} إلى {{max}}',
+    swing: 'التذبذب',
+    baselineTitle: 'ربح خط الأساس: {{profit}}',
+  },
+  monteCarlo: {
+    empty: 'لا تتوفر محاولات محاكاة.',
+    itemAria: 'من {{min}} إلى {{max}}: {{count}} محاولة',
+    rangeText: 'النطاق من {{min}} إلى {{max}}',
+    trialsShare: '{{count}} محاولة ({{pct}}%)',
+    hint: 'المس أو مرّر على أي عمود لفحص فئة الاحتمال',
+  },
+  timeHorizon: {
+    empty: 'لا تتوفر توقعات تدفق نقدي متعددة الأشهر.',
+    ariaLabel: 'مخطط الإيرادات والمصروفات ورصيد النقدية متعدد الأشهر',
+    itemAria: '{{label}}: إيراد {{revenue}}، نقدية {{cash}}',
+    hint: 'المس أو مرّر على مؤشر الشهر',
+  },
+  riskMatrix: {
+    empty: 'لا تتوفر بيانات لمصفوفة المخاطر.',
+    corner: 'احتمال \\ أثر',
+    impactPrefix: 'أثر:{{val}}',
+    likelihoodPrefix: 'احتمال:{{val}}',
+    legend: 'مصفوفة الاحتمال (L) مقابل الأثر (I). المس أي وسم لاستعراض خطط التخفيف.',
+  },
+} satisfies WidenLocale<typeof enCharts>;

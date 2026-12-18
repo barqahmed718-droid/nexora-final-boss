@@ -1,6 +1,8 @@
+import { calculateFinancials, sumCapitalAllocation } from '../engine/financialEngine';
 import type {
   BusinessType,
   CapitalAllocation,
+  OperatingVariables,
   OpportunityDiscoveryResponse,
   OpportunitySuggestion,
 } from '../types/nexora';
@@ -76,6 +78,70 @@ function normalizeRevenueAssumptions(
 
 function normalizeOpportunity(raw: unknown, idx: number): OpportunitySuggestion {
   const opp = isRecord(raw) ? raw : {};
+  const costCategories = normalizeCostCategories(opp.costCategories);
+  const revenueAssumptions = normalizeRevenueAssumptions(opp.revenueAssumptions);
+  const rawStartupCapital = toFiniteNumber(opp.estimatedStartupCapital);
+  const capSum = sumCapitalAllocation(costCategories);
+  const estimatedStartupCapital = rawStartupCapital > 0 ? rawStartupCapital : capSum;
+
+  const rawOpCost = toFiniteNumber(opp.estimatedMonthlyOperatingCost);
+  const fixedOpSum =
+    revenueAssumptions.laborExpenses +
+    revenueAssumptions.rentExpenses +
+    revenueAssumptions.utilitiesExpenses +
+    revenueAssumptions.transportationExpenses +
+    revenueAssumptions.monthlyMarketingBudget;
+  const estimatedMonthlyOperatingCost = fixedOpSum > 0 ? Math.round(fixedOpSum) : rawOpCost;
+
+  let modeledMonthlyProfit = toFiniteNumber(opp.modeledMonthlyProfit);
+  let modeledRiskLevel = toLevel(opp.modeledRiskLevel);
+
+  // Reconcile opportunity figures deterministically via NEXORA financial engine when unit inputs exist
+  if (revenueAssumptions.sellingPrice > 0 && revenueAssumptions.monthlySalesVolume > 0) {
+    const vars: OperatingVariables = {
+      sellingPrice: revenueAssumptions.sellingPrice,
+      discountPct: 0,
+      avgTransactionValue: Math.round(revenueAssumptions.sellingPrice * 1.15),
+      expectedCustomers: Math.round(revenueAssumptions.monthlySalesVolume * 0.65),
+      monthlySalesVolume: revenueAssumptions.monthlySalesVolume,
+      customerRetentionPct: 60,
+      demandGrowthRatePct: 2.5,
+      unitRawMaterialCost: revenueAssumptions.unitRawMaterialCost,
+      supplierPriceChangePct: 0,
+      laborExpenses: revenueAssumptions.laborExpenses,
+      rentExpenses: revenueAssumptions.rentExpenses,
+      utilitiesExpenses: revenueAssumptions.utilitiesExpenses,
+      transportationExpenses: revenueAssumptions.transportationExpenses,
+      monthlyMarketingBudget: revenueAssumptions.monthlyMarketingBudget,
+      taxRatePct: 14,
+      productionCapacity: Math.max(
+        revenueAssumptions.monthlySalesVolume,
+        revenueAssumptions.productionCapacity || revenueAssumptions.monthlySalesVolume
+      ),
+      operationalEfficiencyPct: 92,
+      employeeCount: revenueAssumptions.laborExpenses > 8000 ? 3 : 2,
+      productionWastePct: 3,
+      inventoryBufferDays: 14,
+      adConversionRatePct: 3,
+      customerAcquisitionCost: 45,
+      digitalChannelSharePct: toBusinessType(opp.businessType) === 'Online' ? 95 : 55,
+    };
+    const fin = calculateFinancials(
+      Math.max(estimatedStartupCapital, capSum),
+      costCategories,
+      vars
+    );
+    modeledMonthlyProfit = Math.round(fin.netProfit);
+    if (!opp.modeledRiskLevel) {
+      modeledRiskLevel =
+        fin.riskLevel === 'High'
+          ? 'High'
+          : fin.riskLevel === 'Elevated' || fin.riskLevel === 'Moderate'
+            ? 'Moderate'
+            : 'Low';
+    }
+  }
+
   return {
     id: sanitizeId(opp.id) || `opp-${Date.now()}-${idx}`,
     title: toText(opp.title, 'Business Opportunity'),
@@ -84,15 +150,15 @@ function normalizeOpportunity(raw: unknown, idx: number): OpportunitySuggestion 
     unitLabel: toText(opp.unitLabel, 'unit'),
     concept: toText(opp.concept),
     whyItMatches: toText(opp.whyItMatches),
-    estimatedStartupCapital: toFiniteNumber(opp.estimatedStartupCapital),
-    estimatedMonthlyOperatingCost: toFiniteNumber(opp.estimatedMonthlyOperatingCost),
+    estimatedStartupCapital,
+    estimatedMonthlyOperatingCost,
     potentialProfitRange: toText(opp.potentialProfitRange),
-    modeledMonthlyProfit: toFiniteNumber(opp.modeledMonthlyProfit),
+    modeledMonthlyProfit,
     operationalComplexity: toLevel(opp.operationalComplexity),
-    modeledRiskLevel: toLevel(opp.modeledRiskLevel),
+    modeledRiskLevel,
     competitionLevel: toLevel(opp.competitionLevel),
-    costCategories: normalizeCostCategories(opp.costCategories),
-    revenueAssumptions: normalizeRevenueAssumptions(opp.revenueAssumptions),
+    costCategories,
+    revenueAssumptions,
     mainRisks: toStringArray(opp.mainRisks),
     requiredResources: toStringArray(opp.requiredResources),
     assumptionsDisclaimer: toText(opp.assumptionsDisclaimer),

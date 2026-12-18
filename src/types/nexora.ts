@@ -25,6 +25,130 @@ export type TimeHorizonMonths = 1 | 3 | 6 | 12 | 24;
 
 export type FinancialPeriod = 'monthly' | 'quarterly' | 'annual';
 
+export type SupportedCurrency =
+  | 'EGP'
+  | 'USD'
+  | 'EUR'
+  | 'GBP'
+  | 'SAR'
+  | 'AED'
+  | 'KWD'
+  | 'QAR';
+
+export type NumberFormatMode = 'standard' | 'compact';
+
+export type DateFormatMode = 'medium' | 'short' | 'iso';
+
+export type AccentPreset = 'burgundy' | 'crimson' | 'gold';
+
+export type BusinessStage =
+  | 'Idea'
+  | 'Startup'
+  | 'Operating'
+  | 'Growing'
+  | 'Expanding';
+
+export type WorkspaceMode = 'personal' | 'demo';
+
+export type OnboardingBusinessIntent = 'existing' | 'new' | 'exploring' | 'none';
+
+/**
+ * Mandatory NISTER Real-Data-First field classifications.
+ * - 'actual': Explicit user-entered verified data or verified imported records.
+ * - 'confirmed_assumption': User-entered or guided estimate explicitly confirmed for modeling.
+ * - 'unverified_assumption': Migrated/legacy numeric field with unknown origin (never promoted to actual automatically).
+ * - 'missing': Field has never been entered or confirmed (never treated as a real 0).
+ */
+export type DataClassification =
+  | 'actual'
+  | 'confirmed_assumption'
+  | 'unverified_assumption'
+  | 'missing';
+
+export type MetricOriginCategory =
+  | 'actual'
+  | 'assumed'
+  | 'mixed'
+  | 'unverified'
+  | 'incomplete';
+
+export type DataSourceOrigin =
+  | 'user_actual'
+  | 'user_assumption'
+  | 'guided_estimate'
+  | 'legacy_migration'
+  | 'demo_sample'
+  | 'derived_engine'
+  | 'system_missing';
+
+export type TrackedFinancialFieldKey =
+  | 'availableCapital'
+  | `cap.${keyof CapitalAllocation}`
+  | `var.${keyof OperatingVariables}`;
+
+export interface FieldProvenanceRecord {
+  classification: DataClassification;
+  confirmed: boolean;
+  source: DataSourceOrigin;
+  updatedAt: string;
+  note?: string;
+}
+
+export type BusinessProvenanceMap = Partial<
+  Record<TrackedFinancialFieldKey, FieldProvenanceRecord>
+>;
+
+export type TrackedMetricKey =
+  | 'monthlyRevenue'
+  | 'totalMonthlyExpenses'
+  | 'grossProfit'
+  | 'operatingProfit'
+  | 'applicableTaxes'
+  | 'netProfit'
+  | 'breakEvenUnits'
+  | 'totalStartupCost'
+  | 'openingCash'
+  | 'roiAnnualPct'
+  | 'overallRiskScore';
+
+export interface MetricTraceInputItem {
+  key: TrackedFinancialFieldKey;
+  value: number | null;
+  classification: DataClassification;
+}
+
+export interface MetricTraceRecord {
+  id: TrackedMetricKey;
+  value: number | null;
+  status: 'ready' | 'incomplete';
+  origin: MetricOriginCategory;
+  formula: string;
+  dataSource: string;
+  inputs: MetricTraceInputItem[];
+  missingInputs: TrackedFinancialFieldKey[];
+  lastUpdatedAt?: string;
+}
+
+export interface FinancialCompletenessReport {
+  overallStatus: 'complete' | 'partial' | 'empty';
+  dataOrigin: MetricOriginCategory;
+  providedRequiredCount: number;
+  totalRequiredCount: number;
+  completionPct: number;
+  actualFieldCount: number;
+  confirmedAssumptionCount: number;
+  unverifiedAssumptionCount: number;
+  missingFieldCount: number;
+  missingFields: TrackedFinancialFieldKey[];
+  canComputeRevenue: boolean;
+  canComputeUnitEconomics: boolean;
+  canComputeCapital: boolean;
+  canComputeFullProfitability: boolean;
+  canComputeProjections: boolean;
+  hasUnverifiedAssumptions: boolean;
+  metricTraces: Record<TrackedMetricKey, MetricTraceRecord>;
+}
+
 export interface CapitalAllocation {
   equipment: number;
   rawMaterials: number;
@@ -83,8 +207,11 @@ export interface MonthlyProjectionPoint {
 }
 
 export interface CalculatedFinancials {
+  upfrontOutlays: number;
+  retainedCashReserves: number;
   totalStartupCost: number;
   remainingCapital: number;
+  unallocatedCapital: number;
   isOverBudget: boolean;
   capitalUtilizationPct: number;
   effectiveSellingPrice: number;
@@ -96,6 +223,7 @@ export interface CalculatedFinancials {
   monthlyVariableCost: number;
   monthlyFixedCost: number;
   totalMonthlyExpenses: number;
+  totalMonthlyOutflows: number;
   monthlyRevenue: number;
   grossProfit: number;
   operatingProfit: number;
@@ -122,6 +250,7 @@ export interface CalculatedFinancials {
   twentyFourMonthProjection: MonthlyProjectionPoint[];
   overallRiskScore: number; // 0-100
   riskLevel: 'Low' | 'Moderate' | 'Elevated' | 'High';
+  completeness: FinancialCompletenessReport;
 }
 
 export interface SavedScenario {
@@ -147,9 +276,15 @@ export interface BusinessPlan {
   id: string;
   name: string;
   industry: string;
+  category?: string;
   sector: string;
   businessType: BusinessType;
   location: string;
+  country?: string;
+  city?: string;
+  stage?: BusinessStage;
+  archived?: boolean;
+  currency?: SupportedCurrency;
   conceptSummary: string;
   unitLabel: string;
   availableCapital: number;
@@ -160,6 +295,7 @@ export interface BusinessPlan {
   capitalAllocation: CapitalAllocation;
   baselineVariables: OperatingVariables;
   savedScenarios: SavedScenario[];
+  dataProvenance?: BusinessProvenanceMap;
 }
 
 export interface OpportunityDiscoveryInput {
@@ -291,6 +427,7 @@ export interface AdvisorMessage {
 
 export interface ActivityLogItem {
   id: string;
+  planId?: string;
   type: 'simulation' | 'plan' | 'report' | 'discovery' | 'risk';
   title: string;
   detail: string;
@@ -302,6 +439,8 @@ export interface SavedReport {
   planId: string;
   planName: string;
   scenarioMode: ScenarioMode;
+  provenanceOrigin?: MetricOriginCategory;
+  incompleteMetrics?: boolean;
   createdAt: string;
   executiveSummary: string;
   recommendations: string[];
@@ -314,12 +453,84 @@ export interface SavedReport {
 export interface FounderSettings {
   founderName: string;
   founderRole: string;
+  contactEmail?: string;
+  avatarDataUrl?: string;
   defaultCountry: string;
   defaultCity: string;
   defaultTaxRatePct: number;
+  preferredCurrency?: SupportedCurrency;
+  numberFormat?: NumberFormatMode;
+  dateFormat?: DateFormatMode;
+  defaultProjectionPeriod?: FinancialPeriod;
+  defaultStartingCapital?: number;
+  defaultUnitLabel?: string;
+  workspaceName?: string;
+  defaultActiveBusinessId?: string | null;
+  accentPreset?: AccentPreset;
   optimisticVolumeBoostPct: number;
   optimisticCostReliefPct: number;
   pessimisticVolumeDropPct: number;
   pessimisticCostSpikePct: number;
+}
+
+/** Per-business isolated simulation, market, risk, and AI session state. */
+export interface BusinessRuntimeState {
+  simVariables: OperatingVariables;
+  scenarioMode: ScenarioMode;
+  monteCarloConfig: MonteCarloConfig;
+  marketConditions: MarketConditions;
+  riskOverrides: Record<string, { likelihood: number; impact: number }>;
+  advisorMessages: AdvisorMessage[];
+  updatedAt: string;
+}
+
+export interface OnboardingDraft {
+  founderName: string;
+  founderRole: string;
+  customFounderRole: string;
+  contactEmail: string;
+  defaultCountry: string;
+  defaultCity: string;
+  preferredLanguage: 'en' | 'ar';
+  preferredCurrency: SupportedCurrency;
+  businessIntent: OnboardingBusinessIntent | null;
+  businessName: string;
+  industry: string;
+  businessCategory: string;
+  businessDescription: string;
+  businessType: BusinessType;
+  businessCountry: string;
+  businessCity: string;
+  businessStage: BusinessStage;
+  taxRatePct: string;
+  availableCapital: string;
+  capitalClassification?: 'actual' | 'confirmed_assumption';
+  defaultProjectionPeriod: FinancialPeriod;
+  preferredUnit: string;
+}
+
+export interface OnboardingState {
+  completed: boolean;
+  currentStep: 1 | 2 | 3 | 4 | 5;
+  completedAt?: string;
+  draft: OnboardingDraft;
+}
+
+export interface WorkspaceSlice {
+  settings: FounderSettings;
+  plans: BusinessPlan[];
+  activePlanId: string | null;
+  businessStates: Record<string, BusinessRuntimeState>;
+  reports: SavedReport[];
+  activityLog: ActivityLogItem[];
+}
+
+export interface NisterWorkspaceStore {
+  schemaVersion: 3;
+  workspaceMode: WorkspaceMode;
+  onboarding: OnboardingState;
+  personal: WorkspaceSlice;
+  demo: WorkspaceSlice;
+  lastSavedAt: string;
 }
 

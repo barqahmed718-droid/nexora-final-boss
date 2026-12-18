@@ -7,18 +7,56 @@ import type {
   OpportunitySuggestion,
 } from '../types/nexora';
 import { applyScenarioPreset, calculateFinancials } from '../engine/financialEngine';
+import { createDemoProvenanceMap } from '../services/provenance';
 
-export const DEFAULT_SETTINGS: FounderSettings = {
+export const DEMO_FOUNDER_SETTINGS: FounderSettings = {
   founderName: 'Mariam',
   founderRole: 'Founder & Strategist',
+  contactEmail: '',
   defaultCountry: 'Egypt',
   defaultCity: 'Cairo',
   defaultTaxRatePct: 14,
+  preferredCurrency: 'EGP',
+  numberFormat: 'standard',
+  dateFormat: 'medium',
+  defaultProjectionPeriod: 'monthly',
+  defaultStartingCapital: 50000,
+  defaultUnitLabel: 'cup',
+  workspaceName: 'Nova Coffee Lab (Demo)',
+  defaultActiveBusinessId: 'demo-nova-coffee-lab',
+  accentPreset: 'burgundy',
   optimisticVolumeBoostPct: 22,
   optimisticCostReliefPct: 8,
   pessimisticVolumeDropPct: 15,
   pessimisticCostSpikePct: 20,
 };
+
+export function createDefaultPersonalSettings(): FounderSettings {
+  return {
+    founderName: '',
+    founderRole: 'Founder',
+    contactEmail: '',
+    defaultCountry: '',
+    defaultCity: '',
+    defaultTaxRatePct: 14,
+    preferredCurrency: 'EGP',
+    numberFormat: 'standard',
+    dateFormat: 'medium',
+    defaultProjectionPeriod: 'monthly',
+    defaultStartingCapital: undefined,
+    defaultUnitLabel: 'unit',
+    workspaceName: 'My NISTER Workspace',
+    defaultActiveBusinessId: null,
+    accentPreset: 'burgundy',
+    optimisticVolumeBoostPct: 22,
+    optimisticCostReliefPct: 8,
+    pessimisticVolumeDropPct: 15,
+    pessimisticCostSpikePct: 20,
+  };
+}
+
+/** Neutral fallback defaults — personal workspaces never hardcode a fictional founder. */
+export const DEFAULT_SETTINGS: FounderSettings = createDefaultPersonalSettings();
 
 export const DEFAULT_MARKET_CONDITIONS: MarketConditions = {
   competitorIntensity: 45,
@@ -76,15 +114,23 @@ export function createDemoCoffeeShopPlan(): BusinessPlan {
     digitalChannelSharePct: 65,
   };
 
+  const demoProv = createDemoProvenanceMap('2026-11-27T12:00:00.000Z');
+  const demoMeta = {
+    updatedAt: '2026-11-27T12:00:00.000Z',
+    isHypotheticalDemo: true,
+  };
+
   const baselineFinancials = calculateFinancials(
     availableCapital,
     capitalAllocation,
-    baselineVariables
+    baselineVariables,
+    demoProv,
+    demoMeta
   );
 
-  const optimisticVars = applyScenarioPreset(baselineVariables, 'optimistic', DEFAULT_SETTINGS);
-  const realisticVars = applyScenarioPreset(baselineVariables, 'realistic', DEFAULT_SETTINGS);
-  const pessimisticVars = applyScenarioPreset(baselineVariables, 'pessimistic', DEFAULT_SETTINGS);
+  const optimisticVars = applyScenarioPreset(baselineVariables, 'optimistic', DEMO_FOUNDER_SETTINGS);
+  const realisticVars = applyScenarioPreset(baselineVariables, 'realistic', DEMO_FOUNDER_SETTINGS);
+  const pessimisticVars = applyScenarioPreset(baselineVariables, 'pessimistic', DEMO_FOUNDER_SETTINGS);
 
   const rawSpike20Vars = {
     ...baselineVariables,
@@ -94,10 +140,16 @@ export function createDemoCoffeeShopPlan(): BusinessPlan {
   return {
     id: 'demo-nova-coffee-lab',
     name: 'Nova Coffee Lab',
-    industry: 'Specialty Coffee',
+    industry: 'Food & Beverage',
+    category: 'Specialty Coffee & Beverages',
     sector: 'Specialty Coffee & Micro-Hospitality',
     businessType: 'Physical',
     location: 'Cairo, Egypt',
+    country: 'Egypt',
+    city: 'Cairo',
+    stage: 'Startup',
+    archived: false,
+    currency: 'EGP',
     conceptSummary:
       'Hypothetical Demo Venture: A compact specialty espresso & cold-brew takeaway bar designed around lean fixed rent, high-margin signature drinks, and neighborhood commuter retention.',
     unitLabel: 'cup',
@@ -105,6 +157,7 @@ export function createDemoCoffeeShopPlan(): BusinessPlan {
     isHypotheticalDemo: true,
     createdAt: '2026-11-20T09:00:00.000Z',
     updatedAt: '2026-11-27T12:00:00.000Z',
+    dataProvenance: demoProv,
     operationsMeta: {
       targetCustomer: 'Neighborhood commuters, university students, and remote professionals',
       productsOrServices: 'Specialty espresso, iced lattes, cold brew bottles, and grab-and-go pastries',
@@ -195,8 +248,8 @@ export const FALLBACK_DEMO_OPPORTUNITIES: OpportunitySuggestion[] = [
       'Fits tightly inside an EGP 50,000 budget using refurbished compact espresso hardware and lean staffing.',
     estimatedStartupCapital: 46500,
     estimatedMonthlyOperatingCost: 17200,
-    potentialProfitRange: 'EGP 6,500 – EGP 14,500 / mo (Hypothetical)',
-    modeledMonthlyProfit: 10200,
+    potentialProfitRange: 'EGP 8,200 – EGP 15,000 / mo (Hypothetical)',
+    modeledMonthlyProfit: 11723,
     operationalComplexity: 'Moderate',
     modeledRiskLevel: 'Moderate',
     competitionLevel: 'High',
@@ -240,10 +293,10 @@ export const FALLBACK_DEMO_OPPORTUNITIES: OpportunitySuggestion[] = [
       'Predictable pre-paid weekly demand lowers waste and keeps upfront equipment spend modest.',
     estimatedStartupCapital: 42000,
     estimatedMonthlyOperatingCost: 14800,
-    potentialProfitRange: 'EGP 7,000 – EGP 16,000 / mo (Hypothetical)',
-    modeledMonthlyProfit: 11400,
+    potentialProfitRange: 'EGP 9,000 – EGP 16,500 / mo (Hypothetical)',
+    modeledMonthlyProfit: 12968,
     operationalComplexity: 'Moderate',
-    modeledRiskLevel: 'Low',
+    modeledRiskLevel: 'Moderate',
     competitionLevel: 'Moderate',
     costCategories: {
       equipment: 14000,
@@ -285,8 +338,8 @@ export const FALLBACK_DEMO_OPPORTUNITIES: OpportunitySuggestion[] = [
       'Ultra-low fixed rent and high gross margins make it resilient against inventory inflation.',
     estimatedStartupCapital: 28000,
     estimatedMonthlyOperatingCost: 9200,
-    potentialProfitRange: 'EGP 12,000 – EGP 24,000 / mo (Hypothetical)',
-    modeledMonthlyProfit: 15800,
+    potentialProfitRange: 'EGP 12,000 – EGP 21,000 / mo (Hypothetical)',
+    modeledMonthlyProfit: 16052,
     operationalComplexity: 'Low',
     modeledRiskLevel: 'Low',
     competitionLevel: 'Moderate',

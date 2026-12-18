@@ -1,8 +1,12 @@
+import i18next from 'i18next';
+import { getCurrentLanguage } from '../i18n/config';
 import { isNative } from './native';
 import { isRecord, normalizeDiscoverResponse } from './discoverNormalizer';
+import { ALL_TRACKED_FIELD_KEYS } from '../services/provenance';
 import type {
   BusinessPlan,
   CalculatedFinancials,
+  MarketConditions,
   OperatingVariables,
   OpportunityDiscoveryInput,
   OpportunityDiscoveryResponse,
@@ -11,6 +15,8 @@ import type {
 } from '../types/nexora';
 
 export const API_BASE_URL_STORAGE_KEY = 'nexora_api_base_url';
+export const DEFAULT_PRODUCTION_WORKER_URL =
+  'https://nexora-ai-backend.barqahmed718.workers.dev';
 
 const DISCOVER_TIMEOUT_MS = 68_000;
 const ADVISOR_TIMEOUT_MS = 60_000;
@@ -44,10 +50,10 @@ export function normalizeApiBaseUrl(raw: string): string {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error('Invalid server URL. Use a full URL such as http://192.168.1.10:3000 or https://api.example.com.');
+    throw new Error(i18next.t('common.aiErrors.invalidUrlFormat'));
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('Server URL must start with http:// or https://.');
+    throw new Error(i18next.t('common.aiErrors.httpsRequired'));
   }
   return parsed.origin + parsed.pathname.replace(/\/+$/, '');
 }
@@ -78,18 +84,29 @@ export function setConfiguredApiBaseUrl(rawUrl: string): string {
   return normalized;
 }
 
-/** Read the built-in backend HTTPS URL embedded at build time via VITE_API_BASE_URL. */
+/** Read the built-in backend HTTPS URL embedded at build time or resolved for static web production. */
 export function getBuiltInApiBaseUrl(): string {
-  const raw =
-    typeof import.meta !== 'undefined' && import.meta.env
-      ? import.meta.env.VITE_API_BASE_URL
-      : '';
-  if (typeof raw !== 'string' || !raw.trim()) return '';
-  try {
-    return normalizeApiBaseUrl(raw);
-  } catch {
+  const env = typeof import.meta !== 'undefined' ? import.meta.env : undefined;
+  const raw = env ? env.VITE_API_BASE_URL : '';
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      return normalizeApiBaseUrl(raw);
+    } catch {
+      return '';
+    }
+  }
+  if (env?.VITE_USE_SAME_ORIGIN === 'true' || env?.DEV === true) {
     return '';
   }
+  if (typeof window !== 'undefined' && env?.PROD === true) {
+    const host = window.location.hostname.toLowerCase();
+    const isLocalSameOrigin = host === 'localhost' || host === '127.0.0.1';
+    const isRenderSameOrigin = host.endsWith('.onrender.com');
+    if (host.endsWith('.pages.dev') || (!isLocalSameOrigin && !isRenderSameOrigin && !isNative())) {
+      return DEFAULT_PRODUCTION_WORKER_URL;
+    }
+  }
+  return '';
 }
 
 /** Whether a manual localStorage backend URL override is currently stored. */
@@ -114,9 +131,7 @@ export function resolveApiBaseUrl(): string {
 function buildApiUrl(path: string): string {
   const baseUrl = resolveApiBaseUrl();
   if (!baseUrl && isNative()) {
-    throw new Error(
-      'Backend server URL is not configured for Android. Open Settings -> Backend AI Server Connection and set your hosted HTTPS backend URL (or build with VITE_API_BASE_URL).'
-    );
+    throw new Error(i18next.t('common.aiErrors.androidMissingUrl'));
   }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   return `${baseUrl}${normalizedPath}`;
@@ -152,12 +167,10 @@ async function fetchBackendJson(
       throw new AiRequestCancelledError();
     }
     if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
-      throw new Error('Request timed out while waiting for the NEXORA backend server.');
+      throw new Error(i18next.t('common.aiErrors.timeout'));
     }
-    const targetLabel = resolveApiBaseUrl() || 'this web origin';
-    throw new Error(
-      `Could not reach the NEXORA backend server (${targetLabel}). Check your internet connection or try again shortly if the cloud server is waking up.`
-    );
+    const targetLabel = resolveApiBaseUrl() || i18next.t('common.aiErrors.webOriginLabel');
+    throw new Error(i18next.t('common.aiErrors.unreachable', { target: targetLabel }));
   } finally {
     clearTimeout(timer);
     externalSignal?.removeEventListener('abort', onExternalAbort);
@@ -171,11 +184,11 @@ async function fetchBackendJson(
     } catch {
       if (response.status >= 502 && response.status <= 504) {
         throw new Error(
-          `The NEXORA cloud server is temporarily unavailable or starting up (HTTP ${response.status}). Wait a few seconds and try again.`
+          i18next.t('common.aiErrors.unavailableStatus', { status: response.status })
         );
       }
       throw new Error(
-        `Received an unexpected non-JSON response from the server (HTTP ${response.status}). Check that the backend URL points to the NEXORA Express server.`
+        i18next.t('common.aiErrors.nonJsonResponse', { status: response.status })
       );
     }
   }
@@ -184,7 +197,7 @@ async function fetchBackendJson(
     const serverError =
       isRecord(data) && typeof data.error === 'string' && data.error.trim()
         ? data.error
-        : `Backend request failed (HTTP ${response.status}).`;
+        : i18next.t('common.aiErrors.requestFailedStatus', { status: response.status });
     throw new Error(serverError);
   }
 
@@ -193,8 +206,11 @@ async function fetchBackendJson(
 
 function summarizeFinancialsForAdvisor(f: CalculatedFinancials) {
   return {
+    upfrontOutlays: f.upfrontOutlays,
+    retainedCashReserves: f.retainedCashReserves,
     totalStartupCost: f.totalStartupCost,
     remainingCapital: f.remainingCapital,
+    unallocatedCapital: f.unallocatedCapital,
     effectiveSellingPrice: f.effectiveSellingPrice,
     effectiveUnitVariableCost: f.effectiveUnitVariableCost,
     effectiveSalesVolume: f.effectiveSalesVolume,
@@ -203,6 +219,7 @@ function summarizeFinancialsForAdvisor(f: CalculatedFinancials) {
     monthlyVariableCost: f.monthlyVariableCost,
     monthlyFixedCost: f.monthlyFixedCost,
     totalMonthlyExpenses: f.totalMonthlyExpenses,
+    totalMonthlyOutflows: f.totalMonthlyOutflows,
     grossProfit: f.grossProfit,
     grossMarginPct: f.grossMarginPct,
     operatingProfit: f.operatingProfit,
@@ -215,6 +232,17 @@ function summarizeFinancialsForAdvisor(f: CalculatedFinancials) {
     endingMonth1Cash: f.endingMonth1Cash,
     overallRiskScore: f.overallRiskScore,
     riskLevel: f.riskLevel,
+    completeness: {
+      overallStatus: f.completeness.overallStatus,
+      dataOrigin: f.completeness.dataOrigin,
+      canComputeRevenue: f.completeness.canComputeRevenue,
+      canComputeUnitEconomics: f.completeness.canComputeUnitEconomics,
+      canComputeCapital: f.completeness.canComputeCapital,
+      canComputeFullProfitability: f.completeness.canComputeFullProfitability,
+      canComputeProjections: f.completeness.canComputeProjections,
+      hasUnverifiedAssumptions: f.completeness.hasUnverifiedAssumptions,
+      missingFields: f.completeness.missingFields,
+    },
   };
 }
 
@@ -228,18 +256,61 @@ export function buildCompactAdvisorPayload(params: {
   baselineFinancials: CalculatedFinancials;
   scenarioLabel: ScenarioMode;
   riskItems: RiskItem[];
+  marketConditions?: MarketConditions;
+  isRiskOverridden?: boolean;
 }) {
-  const { activePlan, calculatedFinancials, baselineFinancials, riskItems } = params;
+  const { activePlan, calculatedFinancials, baselineFinancials, riskItems, marketConditions } =
+    params;
+  const prov = activePlan.dataProvenance;
+  const actualFields: string[] = [];
+  const assumedFields: string[] = [];
+  const unverifiedFields: string[] = [];
+  const missingFields: string[] = [];
+
+  if (prov) {
+    for (const key of ALL_TRACKED_FIELD_KEYS) {
+      const rec = prov[key];
+      if (!rec || rec.classification === 'missing') {
+        missingFields.push(key);
+      } else if (rec.classification === 'actual') {
+        actualFields.push(key);
+      } else if (rec.classification === 'confirmed_assumption') {
+        assumedFields.push(key);
+      } else {
+        unverifiedFields.push(key);
+      }
+    }
+  } else {
+    missingFields.push(...calculatedFinancials.completeness.missingFields);
+  }
+
   return {
+    language: getCurrentLanguage(),
     question: params.question,
     history: params.history.slice(-8),
     scenarioLabel: params.scenarioLabel,
+    isRiskOverridden: Boolean(params.isRiskOverridden),
+    dataProvenanceSummary: {
+      overallOrigin: calculatedFinancials.completeness.dataOrigin,
+      overallStatus: calculatedFinancials.completeness.overallStatus,
+      actualFields,
+      assumedFields,
+      unverifiedFields,
+      missingFields,
+      canComputeRevenue: calculatedFinancials.completeness.canComputeRevenue,
+      canComputeFullProfitability:
+        calculatedFinancials.completeness.canComputeFullProfitability,
+      canComputeProjections: calculatedFinancials.completeness.canComputeProjections,
+    },
     activePlan: {
       name: activePlan.name,
       industry: activePlan.industry,
+      category: activePlan.category,
+      stage: activePlan.stage,
       businessType: activePlan.businessType,
       location: activePlan.location,
       unitLabel: activePlan.unitLabel,
+      currency: activePlan.currency,
       isHypotheticalDemo: activePlan.isHypotheticalDemo,
       availableCapital: activePlan.availableCapital,
       capitalAllocation: activePlan.capitalAllocation,
@@ -248,22 +319,30 @@ export function buildCompactAdvisorPayload(params: {
         mode: s.mode,
         financials: {
           monthlyRevenue: s.financials.monthlyRevenue,
+          totalMonthlyOutflows: s.financials.totalMonthlyOutflows,
           netProfit: s.financials.netProfit,
           breakEvenUnits: s.financials.breakEvenUnits,
         },
       })),
     },
     activeVariables: params.activeVariables,
+    marketConditions,
     calculatedFinancials: summarizeFinancialsForAdvisor(calculatedFinancials),
     baselineFinancials: {
       monthlyRevenue: baselineFinancials.monthlyRevenue,
       totalMonthlyExpenses: baselineFinancials.totalMonthlyExpenses,
+      operatingProfit: baselineFinancials.operatingProfit,
+      applicableTaxes: baselineFinancials.applicableTaxes,
+      totalMonthlyOutflows: baselineFinancials.totalMonthlyOutflows,
       netProfit: baselineFinancials.netProfit,
       profitMarginPct: baselineFinancials.profitMarginPct,
       breakEvenUnits: baselineFinancials.breakEvenUnits,
+      overallRiskScore: baselineFinancials.overallRiskScore,
     },
     riskItems: riskItems.slice(0, 6).map((r) => ({
       category: r.category,
+      likelihood: r.likelihood,
+      impact: r.impact,
       score: r.score,
       title: r.title,
     })),
@@ -276,10 +355,10 @@ export async function checkBackendHealth(): Promise<{
   aiConfigured: boolean;
   target: string;
 }> {
-  const target = resolveApiBaseUrl() || 'Same-origin (/api)';
+  const target = resolveApiBaseUrl() || i18next.t('common.aiErrors.sameOriginTarget');
   const data = await fetchBackendJson('/api/health', { method: 'GET' }, HEALTH_REQUEST_TIMEOUT_MS);
   if (!isRecord(data) || data.ok !== true) {
-    throw new Error('Invalid health check response from NEXORA backend.');
+    throw new Error(i18next.t('common.aiErrors.invalidHealth'));
   }
   return {
     ok: true,
@@ -315,7 +394,7 @@ export async function postAdvisor(
     options?.signal
   );
   if (!isRecord(data) || typeof data.reply !== 'string' || !data.reply.trim()) {
-    throw new Error('Received an invalid response payload from AI Business Advisor.');
+    throw new Error(i18next.t('common.aiErrors.invalidAdvisorPayload'));
   }
   return {
     reply: data.reply,
@@ -334,13 +413,16 @@ export async function postDiscover(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        ...body,
+        language: getCurrentLanguage(),
+      }),
     },
     DISCOVER_TIMEOUT_MS,
     options?.signal
   );
   if (!isRecord(data) || !Array.isArray(data.opportunities)) {
-    throw new Error('Received an invalid response payload from Opportunity Discovery.');
+    throw new Error(i18next.t('common.aiErrors.invalidDiscoverPayload'));
   }
   return {
     ...normalizeDiscoverResponse(data),

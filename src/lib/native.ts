@@ -68,7 +68,7 @@ export async function syncNativeTheme(theme: 'dark' | 'light'): Promise<void> {
     const { StatusBar, Style } = await import('@capacitor/status-bar');
     await StatusBar.setStyle({ style: theme === 'dark' ? Style.Dark : Style.Light });
     await StatusBar.setBackgroundColor({
-      color: theme === 'dark' ? '#090B10' : '#F6F7F9',
+      color: theme === 'dark' ? '#090306' : '#FAF6F7',
     });
   } catch {
     // status bar styling is cosmetic

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Bot, Send, Loader2, RotateCcw, ShieldCheck, ArrowUpRight } from 'lucide-react';
 import type {
   AdvisorMessage,
@@ -13,13 +14,23 @@ import {
   formatPercent,
 } from '../../engine/financialEngine';
 import {
+  AiOrbGraphic,
   Button,
+  DataOriginBadge,
   ErrorBanner,
+  IncompleteFinancialsCard,
   InputField,
   LedgerCard,
   StatusBadge,
+  UnverifiedReviewBanner,
   type StatusTone,
 } from '../common/UiPrimitives';
+import {
+  formatInteger,
+  formatTimeValue,
+  getLocalizedPlanMeta,
+  translateScenarioMode,
+} from '../../i18n';
 
 interface AdvisorViewProps {
   plan: BusinessPlan;
@@ -32,25 +43,10 @@ interface AdvisorViewProps {
   onClearChat: () => void;
   onCancelRequest?: () => void;
   isLoading: boolean;
+  onOpenBuilder?: () => void;
+  onConfirmAllAssumptions?: () => void;
+  onVerifyAllActual?: () => void;
 }
-
-const QUICK_PROMPTS = [
-  'Why did my profit decrease?',
-  'What is my break-even point?',
-  'Which cost is affecting profitability the most?',
-  'What happens if demand drops by 15%?',
-  'Is my current capital allocation balanced?',
-  'Compare my current scenario with the optimistic scenario.',
-  'What should I investigate before expanding?',
-];
-
-const PROTOCOL_STEPS = [
-  '1. What happened',
-  '2. Numerical evidence',
-  '3. Possible explanations',
-  '4. Potential alternatives',
-  '5. Assumptions & limitations',
-];
 
 function renderFormattedInline(text: string): React.ReactNode {
   const parts = text.split(/(\*\*[^*]+\*\*)/g);
@@ -91,7 +87,7 @@ function renderStructuredBrief(content: string): React.ReactNode {
         const isBullet = /^[-*•]\s+/.test(line);
         if (isBullet) {
           return (
-            <div key={idx} className="flex items-start gap-2 pl-1">
+            <div key={idx} className="flex items-start gap-2 ps-1">
               <span
                 className="mt-2 h-1 w-1 rounded-full bg-[var(--color-analytical)] shrink-0"
                 aria-hidden="true"
@@ -118,9 +114,20 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
   onClearChat,
   onCancelRequest,
   isLoading,
+  onOpenBuilder,
+  onConfirmAllAssumptions,
+  onVerifyAllActual,
 }) => {
+  const { t, i18n } = useTranslation();
   const [input, setInput] = useState('');
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  const planMeta = getLocalizedPlanMeta(plan, t);
+  const modeLabel = translateScenarioMode(scenarioMode, t);
+  const quickPrompts = t('advisor.quickPrompts', { returnObjects: true }) as unknown as string[];
+  const protocolSteps = t('advisor.protocolSteps', {
+    returnObjects: true,
+  }) as unknown as string[];
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -150,20 +157,27 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
         <div className="space-y-1.5 min-w-0 max-w-2xl">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
             <span className="font-semibold text-[var(--color-analytical)]">
-              AI Decision Intelligence
+              {t('advisor.breadcrumb')}
             </span>
             <span>/</span>
-            <span className="truncate">{plan.name}</span>
-            <StatusBadge tone="accent" className="uppercase">
-              {scenarioMode}
+            <span className="truncate">{planMeta.name}</span>
+            <StatusBadge
+              tone="accent"
+              className={i18n.language === 'ar' ? '' : 'uppercase'}
+            >
+              {modeLabel}
             </StatusBadge>
+            <DataOriginBadge
+              origin={simulatedFinancials.completeness.dataOrigin}
+              isDemo={plan.isHypotheticalDemo}
+              isForecast={scenarioMode !== 'baseline'}
+            />
           </div>
           <h1 className="nexora-page-title text-[var(--color-text-primary)]">
-            AI Business Advisor
+            {t('advisor.title')}
           </h1>
           <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
-            Grounded strictly in live NEXORA calculations, baseline vs. scenario deltas, and risk
-            exposure. Every advisory brief follows a 5-part analytical protocol.
+            {t('advisor.subtitle')}
           </p>
         </div>
 
@@ -175,10 +189,27 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
             className="shrink-0 self-start lg:self-auto"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            <span>New Conversation</span>
+            <span>{t('advisor.newConversation')}</span>
           </Button>
         )}
       </header>
+
+      <UnverifiedReviewBanner
+        completeness={simulatedFinancials.completeness}
+        isDemo={plan.isHypotheticalDemo}
+        onEditInBuilder={onOpenBuilder}
+        onConfirmAllAssumptions={onConfirmAllAssumptions}
+        onVerifyAllActual={onVerifyAllActual}
+      />
+
+      {!simulatedFinancials.completeness.canComputeFullProfitability && (
+        <IncompleteFinancialsCard
+          missingFields={simulatedFinancials.completeness.missingFields}
+          providedCount={simulatedFinancials.completeness.providedRequiredCount}
+          totalCount={simulatedFinancials.completeness.totalRequiredCount}
+          onOpenBuilder={onOpenBuilder}
+        />
+      )}
 
       {/* 4 / 8 Institutional Decision Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -187,56 +218,78 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
           <LedgerCard variant="inset" className="p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--color-border)]">
               <div className="min-w-0">
-                <p className="nexora-label">Calculated Model Data</p>
+                <p className="nexora-label">{t('advisor.calculatedModelData')}</p>
                 <h2 className="nexora-card-title text-[var(--color-text-primary)] truncate mt-0.5">
-                  {plan.name}
+                  {planMeta.name}
                 </h2>
               </div>
-              <StatusBadge tone={riskTone} className="font-mono-num shrink-0">
-                Risk {simulatedFinancials.overallRiskScore}/100
-              </StatusBadge>
+              {simulatedFinancials.completeness.canComputeFullProfitability ? (
+                <StatusBadge tone={riskTone} className="font-mono-num shrink-0">
+                  {t('advisor.riskBadge', { score: simulatedFinancials.overallRiskScore })}
+                </StatusBadge>
+              ) : (
+                <DataOriginBadge
+                  origin={simulatedFinancials.completeness.dataOrigin}
+                  isDemo={plan.isHypotheticalDemo}
+                />
+              )}
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-1 gap-2.5 text-xs">
               <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1 border-b border-[var(--color-border)]">
-                <span className="text-[var(--color-text-muted)]">Price / Raw Cost</span>
+                <span className="text-[var(--color-text-muted)]">{t('advisor.priceRawCost')}</span>
                 <span className="font-mono-num font-semibold text-[var(--color-text-primary)]">
-                  {formatEGPDecimal(simulatedFinancials.effectiveSellingPrice)} /{' '}
-                  {formatEGPDecimal(variables.unitRawMaterialCost)}
+                  {simulatedFinancials.completeness.canComputeUnitEconomics
+                    ? `${formatEGPDecimal(simulatedFinancials.effectiveSellingPrice)} / ${formatEGPDecimal(variables.unitRawMaterialCost)}`
+                    : t('common.provenance.incompleteShort')}
                 </span>
               </div>
               <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1 border-b border-[var(--color-border)]">
-                <span className="text-[var(--color-text-muted)]">Monthly Revenue</span>
+                <span className="text-[var(--color-text-muted)]">{t('advisor.monthlyRevenue')}</span>
                 <span className="font-mono-num font-semibold text-[var(--color-analytical)]">
-                  {formatEGP(simulatedFinancials.monthlyRevenue)}
+                  {simulatedFinancials.completeness.canComputeRevenue
+                    ? formatEGP(simulatedFinancials.monthlyRevenue)
+                    : t('common.provenance.incompleteShort')}
                 </span>
               </div>
               <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1 border-b border-[var(--color-border)]">
-                <span className="text-[var(--color-text-muted)]">Simulated Net Profit</span>
-                <div className="sm:text-right">
-                  <span
-                    className={`font-mono-num font-semibold ${
-                      simulatedFinancials.netProfit >= 0
-                        ? 'text-[var(--color-positive)]'
-                        : 'text-[var(--color-danger)]'
-                    }`}
-                  >
-                    {formatEGP(simulatedFinancials.netProfit, true)} (
-                    {formatPercent(simulatedFinancials.profitMarginPct)})
-                  </span>
-                  {profitDelta !== 0 && (
-                    <p className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
-                      {formatEGP(profitDelta, true)} vs baseline
-                    </p>
+                <span className="text-[var(--color-text-muted)]">
+                  {t('advisor.simulatedNetProfit')}
+                </span>
+                <div className="sm:text-end">
+                  {simulatedFinancials.completeness.canComputeFullProfitability ? (
+                    <>
+                      <span
+                        className={`font-mono-num font-semibold ${
+                          simulatedFinancials.netProfit >= 0
+                            ? 'text-[var(--color-positive)]'
+                            : 'text-[var(--color-danger)]'
+                        }`}
+                      >
+                        {formatEGP(simulatedFinancials.netProfit, true)} (
+                        {formatPercent(simulatedFinancials.profitMarginPct)})
+                      </span>
+                      {profitDelta !== 0 && (
+                        <p className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+                          {t('advisor.vsBaseline', { delta: formatEGP(profitDelta, true) })}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <span className="font-mono-num font-semibold text-[var(--color-text-muted)]">
+                      {t('common.provenance.incompleteShort')}
+                    </span>
                   )}
                 </div>
               </div>
               <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 py-1">
-                <span className="text-[var(--color-text-muted)]">Break-Even Point</span>
+                <span className="text-[var(--color-text-muted)]">{t('advisor.breakEvenPoint')}</span>
                 <span className="font-mono-num font-semibold text-[var(--color-text-primary)]">
-                  {simulatedFinancials.breakEvenUnits !== null
-                    ? `${simulatedFinancials.breakEvenUnits} ${plan.unitLabel}s/mo`
-                    : 'Unviable'}
+                  {!simulatedFinancials.completeness.canComputeFullProfitability
+                    ? t('common.provenance.incompleteShort')
+                    : simulatedFinancials.breakEvenUnits !== null
+                      ? `${formatInteger(simulatedFinancials.breakEvenUnits)} ${planMeta.unitLabel}${t('common.units.perMonth')}`
+                      : t('common.units.unviable')}
                 </span>
               </div>
             </div>
@@ -244,59 +297,56 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
             <div className="pt-3 border-t border-[var(--color-border)] space-y-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--color-text-primary)]">
                 <ShieldCheck className="h-3.5 w-3.5 text-[var(--color-analytical)] shrink-0" />
-                <span>5-Part Response Protocol</span>
+                <span>{t('advisor.protocolTitle')}</span>
               </div>
               <ol className="space-y-1 text-[11px] text-[var(--color-text-muted)]">
-                {PROTOCOL_STEPS.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
+                {Array.isArray(protocolSteps) &&
+                  protocolSteps.map((item) => <li key={item}>{item}</li>)}
               </ol>
             </div>
           </LedgerCard>
         </aside>
 
         {/* Right: Intelligence Brief Console */}
-        <LedgerCard className="lg:col-span-8 flex flex-col min-h-[420px] max-h-[72dvh] lg:h-[clamp(520px,66dvh,720px)] overflow-hidden">
-          <div className="px-4 sm:px-5 py-3 border-b border-[var(--color-border)] bg-[var(--color-surface-secondary)] flex flex-wrap items-center justify-between gap-2">
+        <LedgerCard variant="elevated" className="lg:col-span-8 flex flex-col min-h-[450px] max-h-[74dvh] lg:h-[clamp(540px,68dvh,740px)] overflow-hidden">
+          <div className="px-4 sm:px-5 py-3 border-b border-[var(--color-border)] bg-[var(--color-surface-secondary)]/85 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <Bot className="h-4 w-4 text-[var(--color-accent)] shrink-0" />
+              <Bot className="h-4 w-4 text-[var(--color-accent-soft)] shrink-0" />
               <span className="text-xs font-semibold text-[var(--color-text-primary)] truncate">
-                Generated Advisory Briefs
+                {t('advisor.briefsTitle')}
               </span>
             </div>
-            <StatusBadge tone="neutral">
-              Grounded in {scenarioMode} figures
+            <StatusBadge tone="accent">
+              {t('advisor.groundedBadge', { mode: modeLabel })}
             </StatusBadge>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
             {messages.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center max-w-2xl mx-auto py-4 space-y-5">
-                <div className="h-11 w-11 rounded-[var(--radius-md)] bg-[var(--color-accent-subtle)] border border-[var(--color-accent-border)] flex items-center justify-center">
-                  <Bot className="h-5 w-5 text-[var(--color-accent)]" />
-                </div>
-                <div className="space-y-1.5">
-                  <h2 className="text-base font-bold text-[var(--color-text-primary)]">
-                    Interrogate Your Financial Model for {plan.name}
+              <div className="h-full flex flex-col items-center justify-center text-center max-w-2xl mx-auto py-4 space-y-6">
+                <AiOrbGraphic active={isLoading} size="lg" />
+                <div className="space-y-2">
+                  <h2 className="text-lg font-bold font-display text-[var(--color-text-primary)]">
+                    {t('advisor.emptyTitle', { name: planMeta.name })}
                   </h2>
                   <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed max-w-lg mx-auto">
-                    Select any diagnostic prompt below or ask a specific question about unit costs,
-                    break-even headroom, demand drops, or expansion trade-offs.
+                    {t('advisor.emptyDesc')}
                   </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full text-left">
-                  {QUICK_PROMPTS.map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      disabled={isLoading}
-                      onClick={() => void onSendMessage(prompt)}
-                      className="min-h-[44px] px-3.5 py-2.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface-secondary)] hover:border-[var(--color-accent)] hover:bg-[var(--color-surface-hover)] disabled:opacity-50 text-xs text-[var(--color-text-primary)] transition-colors flex items-center justify-between gap-2 font-medium cursor-pointer text-left"
-                    >
-                      <span>{prompt}</span>
-                      <ArrowUpRight className="h-3.5 w-3.5 text-[var(--color-text-muted)] shrink-0" />
-                    </button>
-                  ))}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full text-start">
+                  {Array.isArray(quickPrompts) &&
+                    quickPrompts.map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        disabled={isLoading}
+                        onClick={() => void onSendMessage(prompt)}
+                        className="min-h-[46px] px-4 py-2.5 rounded-[var(--radius-md)] border border-[var(--color-border-interactive)] bg-[var(--color-surface-secondary)]/85 hover:border-[var(--color-accent-soft)] hover:bg-[var(--color-accent-subtle)] disabled:opacity-50 text-xs text-[var(--color-text-primary)] transition-all flex items-center justify-between gap-2.5 font-medium cursor-pointer text-start shadow-[var(--shadow-sm)]"
+                      >
+                        <span className="leading-snug">{prompt}</span>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-[var(--color-accent-soft)] shrink-0 rtl-flip" />
+                      </button>
+                    ))}
                 </div>
               </div>
             ) : (
@@ -306,7 +356,7 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
                     <div key={msg.id} className="flex justify-end">
                       <div className="max-w-[90%] sm:max-w-[82%] rounded-[var(--radius-md)] px-4 py-3 bg-[var(--color-accent-subtle)] border border-[var(--color-accent-border)] space-y-1">
                         <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-accent)]">
-                          Founder Inquiry
+                          {t('advisor.founderInquiry')}
                         </p>
                         <p className="text-sm leading-relaxed text-[var(--color-text-primary)] whitespace-pre-wrap">
                           {msg.content}
@@ -319,7 +369,7 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
                 if (msg.error) {
                   return (
                     <div key={msg.id}>
-                      <ErrorBanner title="Advisor Service Error" message={msg.content} />
+                      <ErrorBanner title={t('advisor.serviceErrorTitle')} message={msg.content} />
                     </div>
                   );
                 }
@@ -327,17 +377,14 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
                 return (
                   <article
                     key={msg.id}
-                    className="rounded-[var(--radius-md)] border border-[var(--color-border)] border-l-2 border-l-[var(--color-accent)] bg-[var(--color-surface-secondary)] p-4 sm:p-5 space-y-3"
+                    className="rounded-[var(--radius-md)] border border-[var(--color-border)] border-s-2 border-s-[var(--color-accent)] bg-[var(--color-surface-secondary)] p-4 sm:p-5 space-y-3"
                   >
                     <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--color-border)]">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-analytical)]">
-                        AI Decision Brief · {scenarioMode}
+                        {t('advisor.briefHeader', { mode: modeLabel })}
                       </span>
                       <span className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
-                        {new Date(msg.timestamp).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                        {formatTimeValue(msg.timestamp)}
                       </span>
                     </div>
                     {renderStructuredBrief(msg.content)}
@@ -353,11 +400,11 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
               >
                 <div className="inline-flex items-center gap-2.5">
                   <Loader2 className="h-4 w-4 animate-spin text-[var(--color-accent)] shrink-0" />
-                  <span>Analyzing calculated figures, scenarios, and risk score...</span>
+                  <span>{t('advisor.loadingText')}</span>
                 </div>
                 {onCancelRequest && (
                   <Button variant="danger" size="sm" onClick={onCancelRequest}>
-                    Cancel
+                    {t('advisor.cancel')}
                   </Button>
                 )}
               </div>
@@ -371,14 +418,14 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
             className="p-3.5 sm:p-4 border-t border-[var(--color-border)] bg-[var(--color-surface-primary)] flex items-center gap-2.5"
           >
             <label htmlFor="advisor-question-input" className="sr-only">
-              Ask the AI Business Advisor
+              {t('advisor.formInputAria')}
             </label>
             <InputField
               id="advisor-question-input"
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask about profitability, break-even sensitivity, or expansion trade-offs..."
+              placeholder={t('advisor.formPlaceholder')}
               disabled={isLoading}
               className="flex-1"
             />
@@ -386,10 +433,11 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
               type="submit"
               variant="primary"
               disabled={isLoading || !input.trim()}
+              aria-label={t('advisor.sendAria')}
               className="shrink-0"
             >
-              <Send className="h-3.5 w-3.5" />
-              <span>Ask Advisor</span>
+              <Send className="h-3.5 w-3.5 rtl-flip" />
+              <span>{t('advisor.askAdvisorBtn')}</span>
             </Button>
           </form>
         </LedgerCard>

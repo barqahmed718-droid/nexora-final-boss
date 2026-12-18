@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   Compass,
   Loader2,
@@ -19,7 +20,18 @@ import { FALLBACK_DEMO_OPPORTUNITIES } from '../../data/demoData';
 import { formatEGP } from '../../engine/financialEngine';
 import { isRequestCancelledError, postDiscover } from '../../lib/aiApi';
 import {
+  formatTimeValue,
+  getCurrencyCode,
+  localizeOpportunity,
+  translateBusinessType,
+  translateCompetitionLevel,
+  translateComplexityLevel,
+  translateRiskLevel,
+} from '../../i18n';
+import { resolveVentureImage } from '../../lib/ventureAssets';
+import {
   Button,
+  DirectionalArrow,
   EmptyState,
   ErrorBanner,
   IconButton,
@@ -29,12 +41,14 @@ import {
   SegmentedControl,
   SelectField,
   StatusBadge,
+  VentureImage,
   type StatusTone,
 } from '../common/UiPrimitives';
 
 interface DiscoverViewProps {
   defaultCountry: string;
   defaultCity: string;
+  defaultCapital?: number;
   onAddToProjects: (opp: OpportunitySuggestion, capitalEGP: number) => void;
   onBuildBusiness: (opp: OpportunitySuggestion, capitalEGP: number) => void;
 }
@@ -47,16 +61,6 @@ type FilterMode =
   | 'lowest-risk'
   | 'online'
   | 'physical';
-
-const FILTER_OPTIONS: ReadonlyArray<{ id: FilterMode; label: string }> = [
-  { id: 'all', label: 'All Results' },
-  { id: 'lowest-capital', label: 'Lowest Capital' },
-  { id: 'lowest-complexity', label: 'Lowest Complexity' },
-  { id: 'highest-profit', label: 'Highest Profit' },
-  { id: 'lowest-risk', label: 'Lowest Risk' },
-  { id: 'online', label: 'Online' },
-  { id: 'physical', label: 'Physical' },
-];
 
 const RISK_TONE: Record<OpportunitySuggestion['modeledRiskLevel'], StatusTone> = {
   Low: 'positive',
@@ -73,39 +77,92 @@ const COMPLEXITY_TONE: Record<OpportunitySuggestion['operationalComplexity'], St
 export const DiscoverView: React.FC<DiscoverViewProps> = ({
   defaultCountry,
   defaultCity,
+  defaultCapital = 50000,
   onAddToProjects,
   onBuildBusiness,
 }) => {
-  const [form, setForm] = useState<OpportunityDiscoveryInput>({
-    capitalEGP: 50000,
-    country: defaultCountry || 'Egypt',
-    city: defaultCity || 'Cairo',
-    interests: 'Specialty coffee, healthy quick food, digital creative services',
-    skills: 'Customer experience, social media marketing, basic budgeting',
+  const { t, i18n } = useTranslation();
+
+  const filterOptions = useMemo<ReadonlyArray<{ id: FilterMode; label: string }>>(
+    () => [
+      { id: 'all', label: t('discover.filters.all') },
+      { id: 'lowest-capital', label: t('discover.filters.lowestCapital') },
+      { id: 'lowest-complexity', label: t('discover.filters.lowestComplexity') },
+      { id: 'highest-profit', label: t('discover.filters.highestProfit') },
+      { id: 'lowest-risk', label: t('discover.filters.lowestRisk') },
+      { id: 'online', label: t('discover.filters.online') },
+      { id: 'physical', label: t('discover.filters.physical') },
+    ],
+    [t]
+  );
+
+  const [form, setForm] = useState<OpportunityDiscoveryInput>(() => ({
+    capitalEGP: Math.max(5000, defaultCapital),
+    country: defaultCountry,
+    city: defaultCity,
+    interests: t('discover.defaultInterests'),
+    skills: t('discover.defaultSkills'),
     weeklyHours: 40,
-    industry: 'Open to Best Fit',
+    industry: t('discover.defaultIndustry'),
     riskTolerance: 'Moderate',
     businessType: 'Hybrid',
     goalHorizon: 'Long-term',
-  });
+  }));
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [methodologySummary, setMethodologySummary] = useState<string>(
-    'Showing illustrative baseline opportunities until you run a personalized AI Discovery query.'
-  );
+  const [methodologySummary, setMethodologySummary] = useState<string | null>(null);
+  const [lastGeneratedAt, setLastGeneratedAt] = useState<Date | null>(null);
   const [opportunities, setOpportunities] = useState<OpportunitySuggestion[]>(
     FALLBACK_DEMO_OPPORTUNITIES
   );
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [briefExpanded, setBriefExpanded] = useState(true);
-  const [detailModalOpp, setDetailModalOpp] = useState<OpportunitySuggestion | null>(null);
+  const [detailModalOppId, setDetailModalOppId] = useState<string | null>(null);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareModalOpen, setCompareModalOpen] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const inFlightRef = useRef(false);
   const requestSeqRef = useRef(0);
+
+  // Sync unmodified default inputs if user toggles language before typing custom text.
+  useEffect(() => {
+    const enIndustry = i18n.t('discover.defaultIndustry', { lng: 'en' });
+    const arIndustry = i18n.t('discover.defaultIndustry', { lng: 'ar' });
+    const enInterests = i18n.t('discover.defaultInterests', { lng: 'en' });
+    const arInterests = i18n.t('discover.defaultInterests', { lng: 'ar' });
+    const enSkills = i18n.t('discover.defaultSkills', { lng: 'en' });
+    const arSkills = i18n.t('discover.defaultSkills', { lng: 'ar' });
+    const enCountry = i18n.t('common.demo.founder.country', { lng: 'en' });
+    const arCountry = i18n.t('common.demo.founder.country', { lng: 'ar' });
+    const enCity = i18n.t('common.demo.founder.city', { lng: 'en' });
+    const arCity = i18n.t('common.demo.founder.city', { lng: 'ar' });
+
+    setForm((prev) => ({
+      ...prev,
+      country:
+        prev.country === enCountry || prev.country === arCountry
+          ? defaultCountry
+          : prev.country,
+      city:
+        prev.city === enCity || prev.city === arCity
+          ? defaultCity
+          : prev.city,
+      industry:
+        prev.industry === enIndustry || prev.industry === arIndustry
+          ? t('discover.defaultIndustry')
+          : prev.industry,
+      interests:
+        prev.interests === enInterests || prev.interests === arInterests
+          ? t('discover.defaultInterests')
+          : prev.interests,
+      skills:
+        prev.skills === enSkills || prev.skills === arSkills
+          ? t('discover.defaultSkills')
+          : prev.skills,
+    }));
+  }, [i18n, t, defaultCountry, defaultCity]);
 
   useEffect(() => {
     return () => {
@@ -115,16 +172,16 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!detailModalOpp && !compareModalOpen) return;
+    if (!detailModalOppId && !compareModalOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (compareModalOpen) setCompareModalOpen(false);
-        else setDetailModalOpp(null);
+        else setDetailModalOppId(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [detailModalOpp, compareModalOpen]);
+  }, [detailModalOppId, compareModalOpen]);
 
   const handleCancelDiscovery = () => {
     requestSeqRef.current += 1;
@@ -139,11 +196,11 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
     if (inFlightRef.current) return;
     setError(null);
     if (form.capitalEGP < 5000) {
-      setError('Starting capital must be at least EGP 5,000.');
+      setError(t('discover.errMinCapital', { amount: formatEGP(5000) }));
       return;
     }
     if (!form.skills.trim() || !form.interests.trim()) {
-      setError('Please enter your skills and business interests.');
+      setError(t('discover.errMissingInputs'));
       return;
     }
 
@@ -157,20 +214,16 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
       const data = await postDiscover(form, { signal: controller.signal });
       if (seq !== requestSeqRef.current) return;
       setMethodologySummary(
-        data.methodologySummary ||
-          'Combined your entered constraints with illustrative unit-economics assumptions.'
+        data.methodologySummary || t('discover.methodologyGenerated')
       );
+      setLastGeneratedAt(new Date());
       setOpportunities(Array.isArray(data.opportunities) ? data.opportunities : []);
       setCompareIds([]);
     } catch (err: unknown) {
       if (seq !== requestSeqRef.current || isRequestCancelledError(err)) {
         return;
       }
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to reach Discovery API. Sample benchmark opportunities remain available below.'
-      );
+      setError(err instanceof Error ? err.message : t('discover.errFallback'));
     } finally {
       if (seq === requestSeqRef.current) {
         abortControllerRef.current = null;
@@ -180,42 +233,56 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
     }
   };
 
+  const localizedOpportunities = useMemo(
+    () =>
+      opportunities.map((o) => ({
+        raw: o,
+        display: localizeOpportunity(o, t),
+      })),
+    [opportunities, t]
+  );
+
   const filteredOpportunities = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const copy = q
-      ? opportunities.filter(
-          (o) =>
-            o.title.toLowerCase().includes(q) ||
-            o.sector.toLowerCase().includes(q) ||
-            o.concept.toLowerCase().includes(q) ||
-            o.whyItMatches.toLowerCase().includes(q)
+      ? localizedOpportunities.filter(
+          ({ display }) =>
+            display.title.toLowerCase().includes(q) ||
+            display.sector.toLowerCase().includes(q) ||
+            display.concept.toLowerCase().includes(q) ||
+            display.whyItMatches.toLowerCase().includes(q)
         )
-      : [...opportunities];
+      : [...localizedOpportunities];
     const rankMap = { Low: 1, Moderate: 2, High: 3 };
     if (filterMode === 'online') {
-      return copy.filter((o) => o.businessType === 'Online');
+      return copy.filter(({ raw }) => raw.businessType === 'Online');
     }
     if (filterMode === 'physical') {
-      return copy.filter((o) => o.businessType === 'Physical');
+      return copy.filter(({ raw }) => raw.businessType === 'Physical');
     }
     if (filterMode === 'lowest-capital') {
-      return copy.sort((a, b) => a.estimatedStartupCapital - b.estimatedStartupCapital);
+      return copy.sort(
+        (a, b) => a.raw.estimatedStartupCapital - b.raw.estimatedStartupCapital
+      );
     }
     if (filterMode === 'lowest-complexity') {
       return copy.sort(
-        (a, b) => rankMap[a.operationalComplexity] - rankMap[b.operationalComplexity]
+        (a, b) =>
+          rankMap[a.raw.operationalComplexity] - rankMap[b.raw.operationalComplexity]
       );
     }
     if (filterMode === 'highest-profit') {
-      return copy.sort((a, b) => b.modeledMonthlyProfit - a.modeledMonthlyProfit);
+      return copy.sort(
+        (a, b) => b.raw.modeledMonthlyProfit - a.raw.modeledMonthlyProfit
+      );
     }
     if (filterMode === 'lowest-risk') {
       return copy.sort(
-        (a, b) => rankMap[a.modeledRiskLevel] - rankMap[b.modeledRiskLevel]
+        (a, b) => rankMap[a.raw.modeledRiskLevel] - rankMap[b.raw.modeledRiskLevel]
       );
     }
     return copy;
-  }, [opportunities, filterMode, searchQuery]);
+  }, [localizedOpportunities, filterMode, searchQuery]);
 
   const toggleCompare = (id: string) => {
     setCompareIds((prev) =>
@@ -223,7 +290,25 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
     );
   };
 
-  const comparedList = opportunities.filter((o) => compareIds.includes(o.id));
+  const detailModalPair = useMemo(
+    () =>
+      detailModalOppId
+        ? localizedOpportunities.find((o) => o.raw.id === detailModalOppId) ?? null
+        : null,
+    [localizedOpportunities, detailModalOppId]
+  );
+
+  const comparedList = localizedOpportunities.filter((o) =>
+    compareIds.includes(o.raw.id)
+  );
+
+  const buildActionOpp = (pair: {
+    raw: OpportunitySuggestion;
+    display: OpportunitySuggestion;
+  }): OpportunitySuggestion => ({
+    ...pair.display,
+    unitLabel: pair.raw.unitLabel,
+  });
 
   return (
     <div className="space-y-6">
@@ -232,20 +317,24 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
         <div className="space-y-1.5 min-w-0 max-w-2xl">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
             <span className="font-semibold text-[var(--color-analytical)]">
-              AI Sourcing Engine
+              {t('discover.breadcrumb')}
             </span>
             <span>/</span>
             <span className="font-mono-num">
-              {opportunities.length} {opportunities.length === 1 ? 'Candidate' : 'Candidates'}
+              {t('common.units.candidates', { count: opportunities.length })}
             </span>
-            <StatusBadge tone="accent">{form.city}, {form.country}</StatusBadge>
+            <StatusBadge tone="accent">
+              {[form.city, form.country]
+                .map((s) => s.trim())
+                .filter(Boolean)
+                .join(', ') || t('common.workspace.globalMarket')}
+            </StatusBadge>
           </div>
           <h1 className="nexora-page-title text-[var(--color-text-primary)]">
-            AI Opportunity Discovery Engine
+            {t('discover.title')}
           </h1>
           <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
-            Match your capital ceiling, location, skills, and risk posture against grounded
-            venture candidates, then send any candidate directly to the Builder or Digital Twin.
+            {t('discover.subtitle')}
           </p>
         </div>
 
@@ -257,7 +346,9 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             aria-expanded={briefExpanded}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>{briefExpanded ? 'Hide Criteria' : 'Edit Criteria'}</span>
+            <span>
+              {briefExpanded ? t('discover.hideCriteria') : t('discover.editCriteria')}
+            </span>
           </Button>
           {compareIds.length >= 2 && (
             <Button
@@ -266,7 +357,9 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               onClick={() => setCompareModalOpen(true)}
             >
               <GitCompare className="h-3.5 w-3.5" />
-              <span>Compare Selected ({compareIds.length})</span>
+              <span>
+                {t('discover.compareSelected', { count: compareIds.length })}
+              </span>
             </Button>
           )}
         </div>
@@ -279,14 +372,14 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--color-border)]">
               <div className="space-y-0.5">
                 <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-                  Sourcing Parameters & Founder Profile
+                  {t('discover.formTitle')}
                 </h2>
                 <p className="text-xs text-[var(--color-text-muted)]">
-                  Define financial ceilings, operational appetite, and personal skill alignment.
+                  {t('discover.formSubtitle')}
                 </p>
               </div>
               <StatusBadge tone="neutral" className="font-mono-num">
-                Ceiling: {formatEGP(form.capitalEGP)}
+                {t('discover.ceilingBadge', { amount: formatEGP(form.capitalEGP) })}
               </StatusBadge>
             </div>
 
@@ -296,7 +389,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   htmlFor="disc-capital"
                   className="block text-xs font-medium text-[var(--color-text-secondary)]"
                 >
-                  Available Capital (EGP)
+                  {t('discover.capitalLabel', { currency: getCurrencyCode() })}
                 </label>
                 <InputField
                   id="disc-capital"
@@ -317,7 +410,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   htmlFor="disc-country"
                   className="block text-xs font-medium text-[var(--color-text-secondary)]"
                 >
-                  Country
+                  {t('discover.countryLabel')}
                 </label>
                 <InputField
                   id="disc-country"
@@ -333,7 +426,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   htmlFor="disc-city"
                   className="block text-xs font-medium text-[var(--color-text-secondary)]"
                 >
-                  City
+                  {t('discover.cityLabel')}
                 </label>
                 <InputField
                   id="disc-city"
@@ -349,7 +442,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   htmlFor="disc-hours"
                   className="block text-xs font-medium text-[var(--color-text-secondary)]"
                 >
-                  Available Hours / Week
+                  {t('discover.hoursLabel')}
                 </label>
                 <InputField
                   id="disc-hours"
@@ -370,14 +463,14 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   htmlFor="disc-industry"
                   className="block text-xs font-medium text-[var(--color-text-secondary)]"
                 >
-                  Preferred Industry
+                  {t('discover.industryLabel')}
                 </label>
                 <InputField
                   id="disc-industry"
                   type="text"
                   value={form.industry}
                   onChange={(e) => setForm((p) => ({ ...p, industry: e.target.value }))}
-                  placeholder="e.g. Specialty Coffee, E-Commerce"
+                  placeholder={t('discover.industryPlaceholder')}
                 />
               </div>
 
@@ -386,7 +479,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   htmlFor="disc-risk"
                   className="block text-xs font-medium text-[var(--color-text-secondary)]"
                 >
-                  Risk Tolerance
+                  {t('discover.riskLabel')}
                 </label>
                 <SelectField
                   id="disc-risk"
@@ -398,9 +491,9 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                     }))
                   }
                 >
-                  <option value="Low">Low Risk</option>
-                  <option value="Moderate">Moderate Risk</option>
-                  <option value="High">High Growth / Higher Risk</option>
+                  <option value="Low">{t('discover.riskLow')}</option>
+                  <option value="Moderate">{t('discover.riskModerate')}</option>
+                  <option value="High">{t('discover.riskHigh')}</option>
                 </SelectField>
               </div>
 
@@ -409,7 +502,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   htmlFor="disc-type"
                   className="block text-xs font-medium text-[var(--color-text-secondary)]"
                 >
-                  Business Type
+                  {t('discover.typeLabel')}
                 </label>
                 <SelectField
                   id="disc-type"
@@ -421,9 +514,9 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                     }))
                   }
                 >
-                  <option value="Online">Online</option>
-                  <option value="Physical">Physical</option>
-                  <option value="Hybrid">Hybrid</option>
+                  <option value="Online">{translateBusinessType('Online', t)}</option>
+                  <option value="Physical">{translateBusinessType('Physical', t)}</option>
+                  <option value="Hybrid">{translateBusinessType('Hybrid', t)}</option>
                 </SelectField>
               </div>
 
@@ -432,7 +525,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   htmlFor="disc-horizon"
                   className="block text-xs font-medium text-[var(--color-text-secondary)]"
                 >
-                  Business Goal Horizon
+                  {t('discover.horizonLabel')}
                 </label>
                 <SelectField
                   id="disc-horizon"
@@ -444,8 +537,8 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                     }))
                   }
                 >
-                  <option value="Short-term">Short-term Cashflow</option>
-                  <option value="Long-term">Long-term Scalable Brand</option>
+                  <option value="Short-term">{t('discover.horizonShort')}</option>
+                  <option value="Long-term">{t('discover.horizonLong')}</option>
                 </SelectField>
               </div>
             </div>
@@ -456,7 +549,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   htmlFor="disc-skills"
                   className="block text-xs font-medium text-[var(--color-text-secondary)]"
                 >
-                  Skills & Experience
+                  {t('discover.skillsLabel')}
                 </label>
                 <InputField
                   id="disc-skills"
@@ -472,7 +565,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   htmlFor="disc-interests"
                   className="block text-xs font-medium text-[var(--color-text-secondary)]"
                 >
-                  Business Interests
+                  {t('discover.interestsLabel')}
                 </label>
                 <InputField
                   id="disc-interests"
@@ -484,28 +577,28 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               </div>
             </div>
 
-            {error && <ErrorBanner title="Discovery Request Error" message={error} />}
+            {error && <ErrorBanner title={t('discover.errorBannerTitle')} message={error} />}
 
             <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-[var(--color-border)]">
               <p className="text-xs text-[var(--color-text-muted)]">
-                Distinguishes user-entered inputs from illustrative assumptions—never fabricated market data.
+                {t('discover.disclaimerLine')}
               </p>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {loading && (
                   <Button variant="danger" onClick={handleCancelDiscovery}>
-                    Cancel
+                    {t('discover.cancel')}
                   </Button>
                 )}
                 <Button type="submit" variant="primary" disabled={loading}>
                   {loading ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>Generating Opportunities...</span>
+                      <span>{t('discover.generating')}</span>
                     </>
                   ) : (
                     <>
                       <Compass className="h-4 w-4" />
-                      <span>Discover Opportunities</span>
+                      <span>{t('discover.submit')}</span>
                     </>
                   )}
                 </Button>
@@ -523,17 +616,17 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             name="discoverSearch"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter opportunities by title or sector..."
-            aria-label="Filter discovered opportunities"
+            placeholder={t('discover.searchPlaceholder')}
+            aria-label={t('discover.searchAria')}
           />
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <SegmentedControl
-            options={FILTER_OPTIONS}
+            options={filterOptions}
             value={filterMode}
             onChange={setFilterMode}
-            ariaLabel="Sort and filter opportunities"
+            ariaLabel={t('discover.filterAria')}
             size="xs"
             variant="accent"
           />
@@ -544,23 +637,30 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               onClick={() => setCompareModalOpen(true)}
             >
               <GitCompare className="h-3.5 w-3.5 text-[var(--color-analytical)]" />
-              <span>Compare ({compareIds.length})</span>
+              <span>{t('discover.compareBtn', { count: compareIds.length })}</span>
             </Button>
           )}
         </div>
       </div>
 
       {/* Methodology & Grounding Notice */}
-      <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] border-l-2 border-l-[var(--color-analytical)] bg-[var(--color-surface-secondary)] px-4 py-3 flex items-start gap-2.5 text-xs text-[var(--color-text-secondary)] leading-relaxed">
-        <Info className="h-4 w-4 text-[var(--color-analytical)] shrink-0 mt-0.5" />
-        <span>{methodologySummary}</span>
+      <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] border-s-2 border-s-[var(--color-analytical)] bg-[var(--color-surface-secondary)] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[var(--color-text-secondary)] leading-relaxed">
+        <div className="flex items-start gap-2.5">
+          <Info className="h-4 w-4 text-[var(--color-analytical)] shrink-0 mt-0.5" />
+          <span>{methodologySummary ?? t('discover.methodologyInitial')}</span>
+        </div>
+        <StatusBadge tone={lastGeneratedAt ? 'accent' : 'neutral'} className="shrink-0 self-start sm:self-auto font-mono-num">
+          {lastGeneratedAt
+            ? t('discover.sourceAiTimestamp', { time: formatTimeValue(lastGeneratedAt) })
+            : t('discover.sourceTemplateLabel')}
+        </StatusBadge>
       </div>
 
       {/* Loading Skeletons */}
       {loading && (
         <div
           aria-busy="true"
-          aria-label="Generating discovery candidates"
+          aria-label={t('discover.loadingAria')}
           className="grid grid-cols-1 lg:grid-cols-2 gap-5"
         >
           {[1, 2, 3, 4].map((n) => (
@@ -584,8 +684,8 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             <div className="lg:col-span-2">
               <EmptyState
                 icon={<Compass className="h-5 w-5" />}
-                title="No opportunities match this filter"
-                description="Reset the filter criteria or run a fresh AI Discovery query with broader constraints."
+                title={t('discover.emptyTitle')}
+                description={t('discover.emptyDesc')}
                 action={
                   <Button
                     variant="secondary"
@@ -595,62 +695,81 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                       setSearchQuery('');
                     }}
                   >
-                    Reset Filters
+                    {t('discover.resetFilters')}
                   </Button>
                 }
               />
             </div>
           ) : (
-            filteredOpportunities.map((opp) => {
-              const isSelectedForCompare = compareIds.includes(opp.id);
+            filteredOpportunities.map((pair) => {
+              const opp = pair.display;
+              const isSelectedForCompare = compareIds.includes(pair.raw.id);
+              const oppImg = resolveVentureImage({
+                industry: pair.raw.sector,
+                sector: opp.sector,
+                title: opp.title,
+                businessType: pair.raw.businessType,
+              });
               return (
                 <LedgerCard
-                  key={opp.id}
+                  key={pair.raw.id}
                   variant={isSelectedForCompare ? 'elevated' : 'default'}
-                  className={`p-5 sm:p-6 flex flex-col justify-between gap-5 ${
-                    isSelectedForCompare ? 'border-[var(--color-accent)]' : ''
+                  className={`group p-5 sm:p-6 flex flex-col justify-between gap-5 ${
+                    isSelectedForCompare ? 'border-[var(--color-accent-soft)]' : ''
                   }`}
                 >
                   <div className="space-y-4">
-                    {/* Metadata & Semantic Badges */}
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-medium text-[var(--color-text-muted)]">
-                          {opp.sector} · {opp.businessType}
-                        </span>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <StatusBadge tone={RISK_TONE[opp.modeledRiskLevel]}>
-                            {opp.modeledRiskLevel} Risk
-                          </StatusBadge>
-                          <StatusBadge tone={COMPLEXITY_TONE[opp.operationalComplexity]}>
-                            {opp.operationalComplexity} Complexity
-                          </StatusBadge>
+                    {/* Visual Thumbnail + Metadata Header */}
+                    <div className="flex flex-col sm:flex-row gap-4 items-start">
+                      <VentureImage
+                        src={oppImg}
+                        alt={opp.title}
+                        className="w-full sm:w-32 h-36 sm:h-24 rounded-[var(--radius-md)] border border-[var(--color-border-interactive)] shrink-0"
+                        overlayClassName="bg-gradient-to-t from-[#14070D]/60 via-transparent to-transparent"
+                      />
+                      <div className="space-y-1.5 flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-[var(--color-text-muted)]">
+                            {opp.sector} · {translateBusinessType(opp.businessType, t)}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusBadge tone={RISK_TONE[opp.modeledRiskLevel]}>
+                              {t('discover.riskBadge', {
+                                level: translateRiskLevel(opp.modeledRiskLevel, t),
+                              })}
+                            </StatusBadge>
+                            <StatusBadge tone={COMPLEXITY_TONE[opp.operationalComplexity]}>
+                              {t('discover.complexityBadge', {
+                                level: translateComplexityLevel(opp.operationalComplexity, t),
+                              })}
+                            </StatusBadge>
+                          </div>
                         </div>
+                        <h2 className="text-base sm:text-lg font-bold text-[var(--color-text-primary)] leading-snug">
+                          {opp.title}
+                        </h2>
+                        <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed line-clamp-2">
+                          {opp.concept}
+                        </p>
                       </div>
-                      <h2 className="text-lg font-bold text-[var(--color-text-primary)] leading-snug">
-                        {opp.title}
-                      </h2>
-                      <p className="text-xs sm:text-sm text-[var(--color-text-secondary)] leading-relaxed">
-                        {opp.concept}
-                      </p>
                     </div>
 
                     {/* Key Metrics Ledger Band (Distinct from Narrative) */}
                     <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                       <div>
-                        <p className="nexora-label">Initial Outlay</p>
+                        <p className="nexora-label">{t('discover.initialOutlay')}</p>
                         <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-text-primary)]">
                           {formatEGP(opp.estimatedStartupCapital)}
                         </p>
                       </div>
                       <div>
-                        <p className="nexora-label">Op. Cost / mo</p>
+                        <p className="nexora-label">{t('discover.opCostMo')}</p>
                         <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-text-primary)]">
                           {formatEGP(opp.estimatedMonthlyOperatingCost)}
                         </p>
                       </div>
                       <div>
-                        <p className="nexora-label">Modeled Profit</p>
+                        <p className="nexora-label">{t('discover.modeledProfit')}</p>
                         <p
                           className={`mt-0.5 font-mono-num font-semibold ${
                             opp.modeledMonthlyProfit >= 0
@@ -662,9 +781,9 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                         </p>
                       </div>
                       <div>
-                        <p className="nexora-label">Competition</p>
+                        <p className="nexora-label">{t('discover.competition')}</p>
                         <p className="mt-0.5 font-semibold text-[var(--color-text-primary)]">
-                          {opp.competitionLevel}
+                          {translateCompetitionLevel(opp.competitionLevel, t)}
                         </p>
                       </div>
                     </div>
@@ -672,7 +791,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                     {/* Narrative Match Rationale */}
                     <div className="text-xs space-y-1">
                       <p className="font-semibold text-[var(--color-accent)]">
-                        Why it matches your profile
+                        {t('discover.whyMatches')}
                       </p>
                       <p className="text-[var(--color-text-secondary)] leading-relaxed">
                         {opp.whyItMatches}
@@ -683,7 +802,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-[var(--color-border)] text-xs">
                       <div>
                         <p className="font-semibold text-[var(--color-warning)] mb-1">
-                          Main Risks
+                          {t('discover.mainRisks')}
                         </p>
                         <ul className="list-disc list-inside space-y-0.5 text-[var(--color-text-secondary)] leading-relaxed">
                           {opp.mainRisks.slice(0, 2).map((r, i) => (
@@ -693,7 +812,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                       </div>
                       <div>
                         <p className="font-semibold text-[var(--color-text-primary)] mb-1">
-                          Required Resources
+                          {t('discover.requiredResources')}
                         </p>
                         <p className="text-[var(--color-text-muted)] leading-relaxed">
                           {opp.requiredResources.join(' · ')}
@@ -708,23 +827,23 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                       <Button
                         variant="secondary"
                         size="sm"
-                        onClick={() => setDetailModalOpp(opp)}
+                        onClick={() => setDetailModalOppId(pair.raw.id)}
                       >
                         <Eye className="h-3.5 w-3.5" />
-                        <span>View Full Analysis</span>
+                        <span>{t('discover.viewFullAnalysis')}</span>
                       </Button>
                       <Button
                         variant="secondary"
                         size="sm"
-                        onClick={() => onAddToProjects(opp, form.capitalEGP)}
+                        onClick={() => onAddToProjects(buildActionOpp(pair), form.capitalEGP)}
                       >
                         <PlusCircle className="h-3.5 w-3.5 text-[var(--color-positive)]" />
-                        <span>Add to My Projects</span>
+                        <span>{t('discover.addToProjects')}</span>
                       </Button>
                       <Button
                         variant={isSelectedForCompare ? 'secondary' : 'ghost'}
                         size="sm"
-                        onClick={() => toggleCompare(opp.id)}
+                        onClick={() => toggleCompare(pair.raw.id)}
                         className={
                           isSelectedForCompare
                             ? 'border-[var(--color-analytical)] text-[var(--color-analytical)] bg-[var(--color-analytical-subtle)]'
@@ -732,17 +851,19 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                         }
                       >
                         <GitCompare className="h-3.5 w-3.5" />
-                        <span>{isSelectedForCompare ? 'Selected' : 'Compare'}</span>
+                        <span>
+                          {isSelectedForCompare ? t('discover.selected') : t('discover.compare')}
+                        </span>
                       </Button>
                     </div>
 
                     <Button
                       variant="primary"
                       size="sm"
-                      onClick={() => onBuildBusiness(opp, form.capitalEGP)}
+                      onClick={() => onBuildBusiness(buildActionOpp(pair), form.capitalEGP)}
                     >
                       <Wand2 className="h-3.5 w-3.5" />
-                      <span>Build This Business</span>
+                      <span>{t('discover.buildThisBusiness')}</span>
                     </Button>
                   </div>
                 </LedgerCard>
@@ -753,13 +874,13 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
       )}
 
       {/* Full Analysis Modal */}
-      {detailModalOpp && (
+      {detailModalPair && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="discover-detail-title"
           className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4 bg-black/60"
-          onClick={() => setDetailModalOpp(null)}
+          onClick={() => setDetailModalOppId(null)}
         >
           <LedgerCard
             variant="elevated"
@@ -767,20 +888,33 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             className="w-full max-w-2xl p-6 space-y-5 max-h-[88vh] overflow-y-auto shadow-[var(--shadow-modal)]"
           >
             <div className="flex items-start justify-between gap-4 pb-3 border-b border-[var(--color-border)]">
-              <div className="space-y-1 min-w-0">
-                <p className="text-xs font-semibold text-[var(--color-analytical)]">
-                  {detailModalOpp.sector} · {detailModalOpp.businessType}
-                </p>
-                <h2
-                  id="discover-detail-title"
-                  className="text-lg font-bold text-[var(--color-text-primary)]"
-                >
-                  {detailModalOpp.title}
-                </h2>
+              <div className="flex items-start gap-3.5 min-w-0">
+                <VentureImage
+                  src={resolveVentureImage({
+                    industry: detailModalPair.raw.sector,
+                    sector: detailModalPair.display.sector,
+                    title: detailModalPair.display.title,
+                    businessType: detailModalPair.raw.businessType,
+                  })}
+                  alt={detailModalPair.display.title}
+                  className="hidden sm:block w-20 h-16 rounded-[var(--radius-md)] border border-[var(--color-border-interactive)] shrink-0"
+                />
+                <div className="space-y-1 min-w-0">
+                  <p className="text-xs font-semibold text-[var(--color-analytical)]">
+                    {detailModalPair.display.sector} ·{' '}
+                    {translateBusinessType(detailModalPair.display.businessType, t)}
+                  </p>
+                  <h2
+                    id="discover-detail-title"
+                    className="text-lg font-bold text-[var(--color-text-primary)]"
+                  >
+                    {detailModalPair.display.title}
+                  </h2>
+                </div>
               </div>
               <IconButton
-                onClick={() => setDetailModalOpp(null)}
-                aria-label="Close full analysis modal"
+                onClick={() => setDetailModalOppId(null)}
+                aria-label={t('discover.detailModal.closeAria')}
               >
                 <X className="h-4 w-4" />
               </IconButton>
@@ -788,68 +922,77 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
             <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
               <div>
-                <p className="nexora-label">Initial Outlay</p>
+                <p className="nexora-label">{t('discover.initialOutlay')}</p>
                 <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-text-primary)]">
-                  {formatEGP(detailModalOpp.estimatedStartupCapital)}
+                  {formatEGP(detailModalPair.display.estimatedStartupCapital)}
                 </p>
               </div>
               <div>
-                <p className="nexora-label">Op. Cost / mo</p>
+                <p className="nexora-label">{t('discover.opCostMo')}</p>
                 <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-text-primary)]">
-                  {formatEGP(detailModalOpp.estimatedMonthlyOperatingCost)}
+                  {formatEGP(detailModalPair.display.estimatedMonthlyOperatingCost)}
                 </p>
               </div>
               <div>
-                <p className="nexora-label">Modeled Profit</p>
+                <p className="nexora-label">{t('discover.modeledProfit')}</p>
                 <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-positive)]">
-                  {formatEGP(detailModalOpp.modeledMonthlyProfit)}
+                  {formatEGP(detailModalPair.display.modeledMonthlyProfit)}
                 </p>
               </div>
               <div>
-                <p className="nexora-label">Risk / Complexity</p>
+                <p className="nexora-label">{t('discover.detailModal.riskComplexity')}</p>
                 <p className="mt-0.5 font-semibold text-[var(--color-text-primary)]">
-                  {detailModalOpp.modeledRiskLevel} / {detailModalOpp.operationalComplexity}
+                  {translateRiskLevel(detailModalPair.display.modeledRiskLevel, t)} /{' '}
+                  {translateComplexityLevel(detailModalPair.display.operationalComplexity, t)}
                 </p>
               </div>
             </div>
 
             <div className="space-y-3 text-xs text-[var(--color-text-secondary)] leading-relaxed">
-              <p>{detailModalOpp.concept}</p>
+              <p>{detailModalPair.display.concept}</p>
               <p>
-                <strong className="text-[var(--color-text-primary)]">Match Reason:</strong>{' '}
-                {detailModalOpp.whyItMatches}
+                <strong className="text-[var(--color-text-primary)]">
+                  {t('discover.detailModal.matchReason')}
+                </strong>{' '}
+                {detailModalPair.display.whyItMatches}
               </p>
               <p>
-                <strong className="text-[var(--color-text-primary)]">Potential Profit Range:</strong>{' '}
-                {detailModalOpp.potentialProfitRange}
+                <strong className="text-[var(--color-text-primary)]">
+                  {t('discover.detailModal.profitRange')}
+                </strong>{' '}
+                {detailModalPair.display.potentialProfitRange}
               </p>
               <p>
-                <strong className="text-[var(--color-text-primary)]">Revenue Rationale:</strong>{' '}
-                {detailModalOpp.revenueAssumptions.rationale}
+                <strong className="text-[var(--color-text-primary)]">
+                  {t('discover.detailModal.revRationale')}
+                </strong>{' '}
+                {detailModalPair.display.revenueAssumptions.rationale}
               </p>
               <div className="p-3.5 rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] space-y-1">
                 <p className="font-semibold text-[var(--color-text-primary)]">
-                  Data Limitations & Source Note
+                  {t('discover.detailModal.limitationsTitle')}
                 </p>
-                <p>{detailModalOpp.assumptionsDisclaimer}</p>
-                <p className="text-[var(--color-text-muted)]">{detailModalOpp.dataSourcesNote}</p>
+                <p>{detailModalPair.display.assumptionsDisclaimer}</p>
+                <p className="text-[var(--color-text-muted)]">
+                  {detailModalPair.display.dataSourcesNote}
+                </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-[var(--color-border)]">
-              <Button variant="secondary" size="sm" onClick={() => setDetailModalOpp(null)}>
-                Close
+              <Button variant="secondary" size="sm" onClick={() => setDetailModalOppId(null)}>
+                {t('discover.detailModal.close')}
               </Button>
               <Button
                 variant="primary"
                 size="sm"
                 onClick={() => {
-                  onBuildBusiness(detailModalOpp, form.capitalEGP);
-                  setDetailModalOpp(null);
+                  onBuildBusiness(buildActionOpp(detailModalPair), form.capitalEGP);
+                  setDetailModalOppId(null);
                 }}
               >
                 <Wand2 className="h-3.5 w-3.5" />
-                <span>Build This Business</span>
+                <span>{t('discover.buildThisBusiness')}</span>
               </Button>
             </div>
           </LedgerCard>
@@ -875,101 +1018,109 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                 id="discover-compare-title"
                 className="text-base font-bold text-[var(--color-text-primary)]"
               >
-                Side-by-Side Opportunity Comparison
+                {t('discover.compareModal.title')}
               </h2>
               <IconButton
                 onClick={() => setCompareModalOpen(false)}
-                aria-label="Close comparison dialog"
+                aria-label={t('discover.compareModal.closeAria')}
               >
                 <X className="h-4 w-4" />
               </IconButton>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[520px] text-left border-collapse text-xs">
+              <table className="w-full min-w-[520px] text-start border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-[var(--color-border)] text-[var(--color-text-muted)]">
-                    <th className="py-2 pr-4 font-semibold">Dimension</th>
-                    {comparedList.map((o) => (
+                    <th className="py-2 pe-4 font-semibold">
+                      {t('discover.compareModal.dimension')}
+                    </th>
+                    {comparedList.map((pair) => (
                       <th
-                        key={o.id}
+                        key={pair.raw.id}
                         className="py-2 px-3 font-semibold text-[var(--color-text-primary)]"
                       >
-                        {o.title}
+                        {pair.display.title}
                       </th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--color-border)]">
                   <tr>
-                    <td className="py-2.5 pr-4 text-[var(--color-text-muted)]">Type</td>
-                    {comparedList.map((o) => (
-                      <td key={o.id} className="py-2.5 px-3 text-[var(--color-text-primary)]">
-                        {o.businessType}
+                    <td className="py-2.5 pe-4 text-[var(--color-text-muted)]">
+                      {t('discover.compareModal.type')}
+                    </td>
+                    {comparedList.map((pair) => (
+                      <td key={pair.raw.id} className="py-2.5 px-3 text-[var(--color-text-primary)]">
+                        {translateBusinessType(pair.display.businessType, t)}
                       </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="py-2.5 pr-4 text-[var(--color-text-muted)]">
-                      Initial Investment
+                    <td className="py-2.5 pe-4 text-[var(--color-text-muted)]">
+                      {t('discover.compareModal.initialInvestment')}
                     </td>
-                    {comparedList.map((o) => (
+                    {comparedList.map((pair) => (
                       <td
-                        key={o.id}
+                        key={pair.raw.id}
                         className="py-2.5 px-3 font-mono-num text-[var(--color-text-primary)]"
                       >
-                        {formatEGP(o.estimatedStartupCapital)}
+                        {formatEGP(pair.display.estimatedStartupCapital)}
                       </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="py-2.5 pr-4 text-[var(--color-text-muted)]">
-                      Monthly Operating Cost
+                    <td className="py-2.5 pe-4 text-[var(--color-text-muted)]">
+                      {t('discover.compareModal.monthlyOpCost')}
                     </td>
-                    {comparedList.map((o) => (
+                    {comparedList.map((pair) => (
                       <td
-                        key={o.id}
+                        key={pair.raw.id}
                         className="py-2.5 px-3 font-mono-num text-[var(--color-text-primary)]"
                       >
-                        {formatEGP(o.estimatedMonthlyOperatingCost)}
+                        {formatEGP(pair.display.estimatedMonthlyOperatingCost)}
                       </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="py-2.5 pr-4 text-[var(--color-text-muted)]">
-                      Modeled Monthly Profit
+                    <td className="py-2.5 pe-4 text-[var(--color-text-muted)]">
+                      {t('discover.compareModal.modeledMonthlyProfit')}
                     </td>
-                    {comparedList.map((o) => (
+                    {comparedList.map((pair) => (
                       <td
-                        key={o.id}
+                        key={pair.raw.id}
                         className="py-2.5 px-3 font-mono-num text-[var(--color-positive)] font-semibold"
                       >
-                        {formatEGP(o.modeledMonthlyProfit)}
+                        {formatEGP(pair.display.modeledMonthlyProfit)}
                       </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="py-2.5 pr-4 text-[var(--color-text-muted)]">
-                      Complexity / Risk
+                    <td className="py-2.5 pe-4 text-[var(--color-text-muted)]">
+                      {t('discover.compareModal.complexityRisk')}
                     </td>
-                    {comparedList.map((o) => (
-                      <td key={o.id} className="py-2.5 px-3 text-[var(--color-text-secondary)]">
-                        {o.operationalComplexity} / {o.modeledRiskLevel}
+                    {comparedList.map((pair) => (
+                      <td key={pair.raw.id} className="py-2.5 px-3 text-[var(--color-text-secondary)]">
+                        {translateComplexityLevel(pair.display.operationalComplexity, t)} /{' '}
+                        {translateRiskLevel(pair.display.modeledRiskLevel, t)}
                       </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="py-2.5 pr-4 text-[var(--color-text-muted)]">Action</td>
-                    {comparedList.map((o) => (
-                      <td key={o.id} className="py-2.5 px-3">
+                    <td className="py-2.5 pe-4 text-[var(--color-text-muted)]">
+                      {t('discover.compareModal.action')}
+                    </td>
+                    {comparedList.map((pair) => (
+                      <td key={pair.raw.id} className="py-2.5 px-3">
                         <Button
                           variant="primary"
                           size="sm"
                           onClick={() => {
-                            onBuildBusiness(o, form.capitalEGP);
+                            onBuildBusiness(buildActionOpp(pair), form.capitalEGP);
                             setCompareModalOpen(false);
                           }}
                         >
-                          Build This Business →
+                          <span>{t('discover.buildThisBusiness')}</span>
+                          <DirectionalArrow className="h-3.5 w-3.5" />
                         </Button>
                       </td>
                     ))}

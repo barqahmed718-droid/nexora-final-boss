@@ -1,95 +1,182 @@
 import React, { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   Plus,
   Copy,
   Trash2,
   CheckCircle2,
-  RotateCcw,
   FileDown,
   FileSpreadsheet,
   Cpu,
   Briefcase,
+  Archive,
+  ArchiveRestore,
+  Pencil,
+  Compass,
+  PlayCircle,
 } from 'lucide-react';
-import type { BusinessPlan, BusinessType } from '../../types/nexora';
+import type {
+  BusinessPlan,
+  BusinessType,
+  CalculatedFinancials,
+  ScenarioMode,
+} from '../../types/nexora';
 import { calculateFinancials, formatEGP, formatPercent } from '../../engine/financialEngine';
+import {
+  formatInteger,
+  getLocalizedPlanMeta,
+  translateBusinessStage,
+  translateBusinessType,
+  translateScenarioMode,
+} from '../../i18n';
+import { resolveVentureImage } from '../../lib/ventureAssets';
 import {
   Button,
   ConfirmDialog,
+  DataOriginBadge,
   EmptyState,
   LedgerCard,
   SearchInput,
   SegmentedControl,
   StatusBadge,
+  UnverifiedReviewBanner,
+  VentureImage,
   type StatusTone,
 } from '../common/UiPrimitives';
 
 interface BusinessPlansViewProps {
   plans: BusinessPlan[];
-  activePlanId: string;
+  activePlanId: string | null;
+  scenarioMode: ScenarioMode;
+  simulatedFinancials: CalculatedFinancials | null;
+  isDemoWorkspace: boolean;
   onSelectPlan: (planId: string) => void;
   onOpenBuilder: () => void;
+  onEditPlan: (plan: BusinessPlan) => void;
   onDuplicatePlan: (planId: string) => void;
+  onToggleArchivePlan: (planId: string) => void;
   onDeletePlan: (planId: string) => void;
-  onRestoreDemo: () => void;
+  onEnterDemoWorkspace: () => void;
+  onOpenDiscover: () => void;
   onExportPlanPDF: (plan: BusinessPlan) => void;
   onExportPlanCSV: (plan: BusinessPlan) => void;
   onLaunchSimulatorForPlan: (planId: string) => void;
+  onConfirmAllAssumptions?: () => void;
+  onVerifyAllActual?: () => void;
 }
 
 type TypeFilter = 'All' | BusinessType;
-
-const TYPE_OPTIONS: ReadonlyArray<{ id: TypeFilter; label: string }> = [
-  { id: 'All', label: 'All Types' },
-  { id: 'Hybrid', label: 'Hybrid' },
-  { id: 'Physical', label: 'Physical' },
-  { id: 'Online', label: 'Online' },
-];
+type ArchiveFilter = 'active' | 'archived' | 'all';
 
 export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
   plans,
   activePlanId,
+  scenarioMode,
+  simulatedFinancials,
+  isDemoWorkspace,
   onSelectPlan,
   onOpenBuilder,
+  onEditPlan,
   onDuplicatePlan,
+  onToggleArchivePlan,
   onDeletePlan,
-  onRestoreDemo,
+  onEnterDemoWorkspace,
+  onOpenDiscover,
   onExportPlanPDF,
   onExportPlanCSV,
   onLaunchSimulatorForPlan,
+  onConfirmAllAssumptions,
+  onVerifyAllActual,
 }) => {
+  const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('All');
+  const [archiveFilter, setArchiveFilter] = useState<ArchiveFilter>('active');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const typeOptions = useMemo<ReadonlyArray<{ id: TypeFilter; label: string }>>(
+    () => [
+      { id: 'All', label: t('businesses.allTypes') },
+      { id: 'Hybrid', label: translateBusinessType('Hybrid', t) },
+      { id: 'Physical', label: translateBusinessType('Physical', t) },
+      { id: 'Online', label: translateBusinessType('Online', t) },
+    ],
+    [t]
+  );
+
+  const activeCount = useMemo(() => plans.filter((p) => !p.archived).length, [plans]);
+  const archivedCount = useMemo(() => plans.filter((p) => Boolean(p.archived)).length, [plans]);
+
+  const archiveOptions = useMemo<ReadonlyArray<{ id: ArchiveFilter; label: string }>>(
+    () => [
+      { id: 'active', label: t('businesses.statusFilterActive', { count: activeCount }) },
+      { id: 'archived', label: t('businesses.statusFilterArchived', { count: archivedCount }) },
+      { id: 'all', label: t('businesses.statusFilterAll', { count: plans.length }) },
+    ],
+    [t, activeCount, archivedCount, plans.length]
+  );
+
   const activePlan = useMemo(
-    () => plans.find((p) => p.id === activePlanId) ?? plans[0] ?? null,
+    () =>
+      (activePlanId ? plans.find((p) => p.id === activePlanId) : null) ??
+      plans.find((p) => !p.archived) ??
+      null,
     [plans, activePlanId]
   );
 
-  const activeFinancials = useMemo(
+  const activeMeta = useMemo(
+    () => (activePlan ? getLocalizedPlanMeta(activePlan, t) : null),
+    [activePlan, t]
+  );
+
+  const activeBaselineFinancials = useMemo(
     () =>
       activePlan
         ? calculateFinancials(
             activePlan.availableCapital,
             activePlan.capitalAllocation,
-            activePlan.baselineVariables
+            activePlan.baselineVariables,
+            activePlan.dataProvenance,
+            {
+              updatedAt: activePlan.updatedAt,
+              isHypotheticalDemo: activePlan.isHypotheticalDemo,
+            }
           )
         : null,
     [activePlan]
   );
 
+  const activeFinancials = activePlan && simulatedFinancials ? simulatedFinancials : activeBaselineFinancials;
+  const activeSimDeviates =
+    Boolean(activeBaselineFinancials) &&
+    Boolean(activeFinancials) &&
+    (scenarioMode !== 'baseline' ||
+      activeFinancials!.netProfit !== activeBaselineFinancials!.netProfit ||
+      activeFinancials!.breakEvenUnits !== activeBaselineFinancials!.breakEvenUnits ||
+      activeFinancials!.overallRiskScore !== activeBaselineFinancials!.overallRiskScore);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return plans.filter((p) => {
+      const meta = getLocalizedPlanMeta(p, t);
+      const matchesStatus =
+        archiveFilter === 'all'
+          ? true
+          : archiveFilter === 'archived'
+            ? Boolean(p.archived)
+            : !p.archived;
       const matchesType = typeFilter === 'All' || p.businessType === typeFilter;
       const matchesQuery =
         !q ||
         p.name.toLowerCase().includes(q) ||
         p.industry.toLowerCase().includes(q) ||
-        p.location.toLowerCase().includes(q);
-      return matchesType && matchesQuery;
+        p.location.toLowerCase().includes(q) ||
+        meta.name.toLowerCase().includes(q) ||
+        meta.industry.toLowerCase().includes(q) ||
+        meta.location.toLowerCase().includes(q);
+      return matchesStatus && matchesType && matchesQuery;
     });
-  }, [plans, query, typeFilter]);
+  }, [plans, query, typeFilter, archiveFilter, t]);
 
   const riskTone = (score: number): StatusTone =>
     score >= 70 ? 'danger' : score >= 48 ? 'warning' : 'positive';
@@ -101,55 +188,116 @@ export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
         <div className="space-y-1.5 min-w-0 max-w-2xl">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
             <span className="font-semibold text-[var(--color-analytical)]">
-              Venture Portfolio
+              {t('businesses.breadcrumb')}
             </span>
             <span>/</span>
             <span className="font-mono-num">
-              {plans.length} {plans.length === 1 ? 'Blueprint' : 'Blueprints'}
+              {t('common.units.blueprints', { count: plans.length })}
             </span>
           </div>
-          <h1 className="nexora-page-title text-[var(--color-text-primary)]">My Businesses</h1>
+          <h1 className="nexora-page-title text-[var(--color-text-primary)]">
+            {t('businesses.title')}
+          </h1>
           <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
-            Manage all active venture blueprints, review baseline assumptions, duplicate models for
-            strategic pivots, or launch any plan directly in the Digital Twin Simulator.
+            {t('businesses.subtitle')}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Button variant="secondary" size="sm" onClick={onRestoreDemo}>
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>Restore Nova Coffee Lab</span>
-          </Button>
+          {!isDemoWorkspace && (
+            <Button variant="secondary" size="sm" onClick={onEnterDemoWorkspace}>
+              <PlayCircle className="h-3.5 w-3.5 text-[var(--color-accent-soft)]" />
+              <span>{t('businesses.restoreDemo')}</span>
+            </Button>
+          )}
           <Button variant="primary" size="sm" onClick={onOpenBuilder}>
             <Plus className="h-3.5 w-3.5" />
-            <span>Create Business</span>
+            <span>{t('businesses.createBusiness')}</span>
           </Button>
         </div>
       </header>
 
+      {/* Portfolio has ZERO real businesses yet */}
+      {plans.length === 0 ? (
+        <EmptyState
+          icon={<Briefcase className="h-6 w-6" />}
+          title={t('businesses.zeroBusinessesTitle')}
+          description={t('businesses.zeroBusinessesDesc')}
+          action={
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <Button variant="primary" size="md" onClick={onOpenBuilder}>
+                <Plus className="h-4 w-4" />
+                <span>{t('businesses.createBusiness')}</span>
+              </Button>
+              <Button variant="secondary" size="md" onClick={onOpenDiscover}>
+                <Compass className="h-4 w-4 text-[var(--color-analytical)]" />
+                <span>{t('common.workspace.emptyDiscoverBtn')}</span>
+              </Button>
+              {!isDemoWorkspace && (
+                <Button variant="ghost" size="md" onClick={onEnterDemoWorkspace}>
+                  <PlayCircle className="h-4 w-4 text-[var(--color-accent-soft)]" />
+                  <span>{t('businesses.zeroDemoCta')}</span>
+                </Button>
+              )}
+            </div>
+          }
+        />
+      ) : (
+        <>
+
       {/* Active Model Executive Spotlight */}
-      {activePlan && activeFinancials && (
-        <LedgerCard variant="elevated" className="p-5 sm:p-6 space-y-5">
+      {activePlan && activeMeta && activeFinancials && (
+        <LedgerCard variant="elevated" className="group p-5 sm:p-6 space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 pb-4 border-b border-[var(--color-border)]">
-            <div className="space-y-1.5 min-w-0 max-w-2xl">
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge tone="positive">
-                  <CheckCircle2 className="h-3 w-3" />
-                  <span>Active Model</span>
-                </StatusBadge>
-                <span className="text-xs text-[var(--color-text-muted)]">
-                  {activePlan.industry} · {activePlan.businessType} · {activePlan.location}
-                </span>
-                {activePlan.isHypotheticalDemo && (
-                  <StatusBadge tone="analytical">Hypothetical Demo</StatusBadge>
-                )}
+            <div className="flex items-start gap-4 min-w-0 max-w-2xl">
+              <VentureImage
+                src={resolveVentureImage({
+                  industry: activePlan.industry,
+                  sector: activePlan.sector,
+                  title: activePlan.name,
+                  businessType: activePlan.businessType,
+                })}
+                alt={activeMeta.name}
+                className="hidden sm:block w-24 h-20 rounded-[var(--radius-md)] border border-[var(--color-border-interactive)] shrink-0"
+              />
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge tone="positive">
+                    <CheckCircle2 className="h-3 w-3" />
+                    <span>{t('businesses.activeModel')}</span>
+                  </StatusBadge>
+                  {activePlan.stage && (
+                    <StatusBadge tone="neutral">
+                      {translateBusinessStage(activePlan.stage, t)}
+                    </StatusBadge>
+                  )}
+                  <StatusBadge tone={activeSimDeviates ? 'accent' : 'neutral'}>
+                    {activeSimDeviates
+                      ? t('businesses.activeSimTag', {
+                          mode: translateScenarioMode(scenarioMode, t),
+                        })
+                      : t('businesses.baselineRefTag')}
+                  </StatusBadge>
+                  <span className="text-xs text-[var(--color-text-muted)]">
+                    {activeMeta.industry} · {translateBusinessType(activePlan.businessType, t)} ·{' '}
+                    {activeMeta.location}
+                  </span>
+                  {activePlan.isHypotheticalDemo && (
+                    <StatusBadge tone="analytical">{t('businesses.hypotheticalDemo')}</StatusBadge>
+                  )}
+                  <DataOriginBadge
+                    origin={activeFinancials.completeness.dataOrigin}
+                    isDemo={activePlan.isHypotheticalDemo}
+                    isForecast={activeSimDeviates}
+                  />
+                </div>
+                <h2 className="text-xl font-bold text-[var(--color-text-primary)]">
+                  {activeMeta.name}
+                </h2>
+                <p className="text-xs sm:text-sm text-[var(--color-text-secondary)] leading-relaxed">
+                  {activeMeta.conceptSummary}
+                </p>
               </div>
-              <h2 className="text-xl font-bold text-[var(--color-text-primary)]">
-                {activePlan.name}
-              </h2>
-              <p className="text-xs sm:text-sm text-[var(--color-text-secondary)] leading-relaxed">
-                {activePlan.conceptSummary}
-              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -161,7 +309,7 @@ export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
                   className="min-h-[34px] px-2.5"
                 >
                   <FileDown className="h-3.5 w-3.5 text-[var(--color-accent)]" />
-                  <span>PDF</span>
+                  <span>{t('businesses.pdf')}</span>
                 </Button>
                 <span className="h-4 w-px bg-[var(--color-border)]" aria-hidden="true" />
                 <Button
@@ -171,7 +319,7 @@ export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
                   className="min-h-[34px] px-2.5"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--color-positive)]" />
-                  <span>CSV</span>
+                  <span>{t('businesses.csv')}</span>
                 </Button>
               </div>
               <Button
@@ -180,7 +328,7 @@ export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
                 onClick={() => onDuplicatePlan(activePlan.id)}
               >
                 <Copy className="h-3.5 w-3.5" />
-                <span>Duplicate</span>
+                <span>{t('businesses.duplicate')}</span>
               </Button>
               <Button
                 variant="primary"
@@ -188,59 +336,91 @@ export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
                 onClick={() => onLaunchSimulatorForPlan(activePlan.id)}
               >
                 <Cpu className="h-3.5 w-3.5" />
-                <span>Simulate</span>
+                <span>{t('businesses.simulate')}</span>
               </Button>
             </div>
           </div>
 
           {/* Primary Metrics & Operating Assumptions */}
+          <UnverifiedReviewBanner
+            completeness={activeFinancials.completeness}
+            isDemo={activePlan.isHypotheticalDemo}
+            onEditInBuilder={() => onEditPlan(activePlan)}
+            onConfirmAllAssumptions={onConfirmAllAssumptions}
+            onVerifyAllActual={onVerifyAllActual}
+          />
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
             <div className="xl:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-4 text-xs">
               <div>
-                <p className="nexora-label">Available Capital</p>
+                <p className="nexora-label">{t('businesses.availableCapital')}</p>
                 <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-text-primary)]">
-                  {formatEGP(activePlan.availableCapital)}
+                  {activeFinancials.completeness.canComputeCapital
+                    ? formatEGP(activePlan.availableCapital)
+                    : t('common.provenance.incompleteShort')}
                 </p>
               </div>
               <div>
-                <p className="nexora-label">Monthly Revenue</p>
+                <p className="nexora-label">{t('businesses.monthlyRevenue')}</p>
                 <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-analytical)]">
-                  {formatEGP(activeFinancials.monthlyRevenue)}
+                  {activeFinancials.completeness.canComputeRevenue
+                    ? formatEGP(activeFinancials.monthlyRevenue)
+                    : t('common.provenance.incompleteShort')}
                 </p>
               </div>
               <div>
-                <p className="nexora-label">Net Profit</p>
+                <p className="nexora-label">{t('businesses.netProfit')}</p>
                 <p
                   className={`mt-0.5 font-mono-num font-semibold ${
-                    activeFinancials.netProfit >= 0
-                      ? 'text-[var(--color-positive)]'
-                      : 'text-[var(--color-danger)]'
+                    !activeFinancials.completeness.canComputeFullProfitability
+                      ? 'text-[var(--color-text-muted)]'
+                      : activeFinancials.netProfit >= 0
+                        ? 'text-[var(--color-positive)]'
+                        : 'text-[var(--color-danger)]'
                   }`}
                 >
-                  {formatEGP(activeFinancials.netProfit, true)}
+                  {activeFinancials.completeness.canComputeFullProfitability
+                    ? formatEGP(activeFinancials.netProfit, true)
+                    : t('common.provenance.incompleteShort')}
                 </p>
               </div>
               <div>
-                <p className="nexora-label">Break-Even</p>
+                <p className="nexora-label">{t('businesses.breakEven')}</p>
                 <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-text-primary)]">
-                  {activeFinancials.breakEvenUnits !== null
-                    ? `${activeFinancials.breakEvenUnits} ${activePlan.unitLabel}s`
-                    : 'Unviable'}
+                  {!activeFinancials.completeness.canComputeFullProfitability
+                    ? t('common.provenance.incompleteShort')
+                    : activeFinancials.breakEvenUnits !== null
+                      ? `${formatInteger(activeFinancials.breakEvenUnits)} ${activeMeta.unitLabel}`
+                      : t('common.units.unviable')}
                 </p>
               </div>
+              {activeSimDeviates &&
+                activeBaselineFinancials &&
+                activeFinancials.completeness.canComputeFullProfitability &&
+                activeBaselineFinancials.completeness.canComputeFullProfitability && (
+                  <div className="col-span-2 sm:col-span-4 pt-2 border-t border-[var(--color-border)] text-[11px] font-mono-num text-[var(--color-text-muted)]">
+                    {t('businesses.baselineSummaryLine', {
+                      profit: formatEGP(activeBaselineFinancials.netProfit, true),
+                      be:
+                        activeBaselineFinancials.breakEvenUnits !== null
+                          ? `${formatInteger(activeBaselineFinancials.breakEvenUnits)} ${activeMeta.unitLabel}`
+                          : t('common.units.unviable'),
+                      score: formatInteger(activeBaselineFinancials.overallRiskScore),
+                    })}
+                  </div>
+                )}
             </div>
 
             <div className="xl:col-span-5 grid grid-cols-2 gap-3 text-xs">
               <div className="space-y-0.5">
-                <p className="nexora-label">Target Customer</p>
+                <p className="nexora-label">{t('businesses.targetCustomer')}</p>
                 <p className="text-[var(--color-text-primary)] leading-snug">
-                  {activePlan.operationsMeta.targetCustomer}
+                  {activeMeta.targetCustomer}
                 </p>
               </div>
               <div className="space-y-0.5">
-                <p className="nexora-label">Distribution</p>
+                <p className="nexora-label">{t('businesses.distribution')}</p>
                 <p className="text-[var(--color-text-primary)] leading-snug">
-                  {activePlan.operationsMeta.distributionModel}
+                  {activeMeta.distributionModel}
                 </p>
               </div>
             </div>
@@ -249,32 +429,41 @@ export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
       )}
 
       {/* Search & Filter Toolbar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="w-full sm:max-w-xs">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="w-full md:max-w-xs">
           <SearchInput
             id="plans-search"
             name="plansSearch"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter businesses by name, industry, or city..."
-            aria-label="Filter businesses"
+            placeholder={t('businesses.searchPlaceholder')}
+            aria-label={t('businesses.searchAria')}
           />
         </div>
-        <SegmentedControl
-          options={TYPE_OPTIONS}
-          value={typeFilter}
-          onChange={setTypeFilter}
-          ariaLabel="Filter businesses by model type"
-          size="xs"
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl
+            options={archiveOptions}
+            value={archiveFilter}
+            onChange={setArchiveFilter}
+            ariaLabel={t('businesses.filterAria')}
+            size="xs"
+          />
+          <SegmentedControl
+            options={typeOptions}
+            value={typeFilter}
+            onChange={setTypeFilter}
+            ariaLabel={t('businesses.filterAria')}
+            size="xs"
+          />
+        </div>
       </div>
 
       {/* Portfolio Blueprint Grid */}
       {filtered.length === 0 ? (
         <EmptyState
           icon={<Briefcase className="h-5 w-5" />}
-          title="No business blueprints match your filter"
-          description="Clear the search filter or create a new venture model with the Business Builder."
+          title={t('businesses.emptyTitle')}
+          description={t('businesses.emptyDesc')}
           action={
             <Button
               variant="secondary"
@@ -282,9 +471,10 @@ export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
               onClick={() => {
                 setQuery('');
                 setTypeFilter('All');
+                setArchiveFilter('all');
               }}
             >
-              Reset Filter
+              {t('businesses.resetFilter')}
             </Button>
           }
         />
@@ -292,98 +482,147 @@ export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {filtered.map((p) => {
             const isActive = p.id === activePlanId;
-            const fin = calculateFinancials(
+            const meta = getLocalizedPlanMeta(p, t);
+            const baselineFin = calculateFinancials(
               p.availableCapital,
               p.capitalAllocation,
-              p.baselineVariables
+              p.baselineVariables,
+              p.dataProvenance,
+              {
+                updatedAt: p.updatedAt,
+                isHypotheticalDemo: p.isHypotheticalDemo,
+              }
             );
+            const fin = isActive && simulatedFinancials ? simulatedFinancials : baselineFin;
             return (
               <LedgerCard
                 key={p.id}
                 variant={isActive ? 'elevated' : 'default'}
-                className={`p-5 sm:p-6 flex flex-col justify-between gap-4 ${
-                  isActive ? 'border-[var(--color-accent)]' : ''
+                className={`group p-5 sm:p-6 flex flex-col justify-between gap-4 ${
+                  isActive ? 'border-[var(--color-accent-soft)]' : ''
                 }`}
               >
                 <div className="space-y-4">
                   <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-xs text-[var(--color-text-muted)]">
-                        {p.industry} · {p.businessType} · {p.location}
-                        {p.isHypotheticalDemo && ' · Hypothetical Demo'}
-                      </p>
-                      <h3 className="text-lg font-bold text-[var(--color-text-primary)] mt-0.5 truncate">
-                        {p.name}
-                      </h3>
+                    <div className="flex items-start gap-3 min-w-0">
+                      <VentureImage
+                        src={resolveVentureImage({
+                          industry: p.industry,
+                          sector: p.sector,
+                          title: p.name,
+                          businessType: p.businessType,
+                        })}
+                        alt={meta.name}
+                        className="w-14 h-14 rounded-[var(--radius-md)] border border-[var(--color-border-interactive)] shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs text-[var(--color-text-muted)] truncate">
+                          {meta.industry} · {translateBusinessType(p.businessType, t)} ·{' '}
+                          {meta.location}
+                          {p.isHypotheticalDemo && ` · ${t('businesses.hypotheticalDemo')}`}
+                        </p>
+                        <h3 className="text-lg font-bold text-[var(--color-text-primary)] mt-0.5 truncate">
+                          {meta.name}
+                        </h3>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isActive && (
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                      {p.archived && (
+                        <StatusBadge tone="neutral">{t('businesses.archivedBadge')}</StatusBadge>
+                      )}
+                      {isActive && !p.archived && (
                         <StatusBadge tone="positive">
                           <CheckCircle2 className="h-3 w-3" />
-                          <span>Active</span>
+                          <span>{t('businesses.active')}</span>
                         </StatusBadge>
                       )}
-                      <StatusBadge tone={riskTone(fin.overallRiskScore)} className="font-mono-num">
-                        Risk {fin.overallRiskScore}/100
-                      </StatusBadge>
+                      <DataOriginBadge
+                        origin={fin.completeness.dataOrigin}
+                        isDemo={p.isHypotheticalDemo}
+                      />
+                      {fin.completeness.canComputeFullProfitability && (
+                        <StatusBadge tone={riskTone(fin.overallRiskScore)} className="font-mono-num">
+                          {t('businesses.riskBadge', { score: fin.overallRiskScore })}
+                        </StatusBadge>
+                      )}
                     </div>
                   </div>
 
                   <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-                    {p.conceptSummary}
+                    {meta.conceptSummary}
                   </p>
 
                   {/* Baseline Financial Summary */}
                   <div className="rounded-[var(--radius-md)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                     <div>
-                      <p className="nexora-label">Capital</p>
+                      <p className="nexora-label">{t('businesses.capital')}</p>
                       <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-text-primary)]">
-                        {formatEGP(p.availableCapital)}
+                        {fin.completeness.canComputeCapital
+                          ? formatEGP(p.availableCapital)
+                          : t('common.provenance.incompleteShort')}
                       </p>
                     </div>
                     <div>
-                      <p className="nexora-label">Monthly Rev</p>
+                      <p className="nexora-label">{t('businesses.monthlyRev')}</p>
                       <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-analytical)]">
-                        {formatEGP(fin.monthlyRevenue)}
+                        {fin.completeness.canComputeRevenue
+                          ? formatEGP(fin.monthlyRevenue)
+                          : t('common.provenance.incompleteShort')}
                       </p>
                     </div>
                     <div>
-                      <p className="nexora-label">Net Profit</p>
+                      <p className="nexora-label">{t('businesses.netProfit')}</p>
                       <p
                         className={`mt-0.5 font-mono-num font-semibold ${
-                          fin.netProfit >= 0
-                            ? 'text-[var(--color-positive)]'
-                            : 'text-[var(--color-danger)]'
+                          !fin.completeness.canComputeFullProfitability
+                            ? 'text-[var(--color-text-muted)]'
+                            : fin.netProfit >= 0
+                              ? 'text-[var(--color-positive)]'
+                              : 'text-[var(--color-danger)]'
                         }`}
                       >
-                        {formatEGP(fin.netProfit, true)}
+                        {fin.completeness.canComputeFullProfitability
+                          ? formatEGP(fin.netProfit, true)
+                          : t('common.provenance.incompleteShort')}
                       </p>
                     </div>
                     <div>
-                      <p className="nexora-label">Net Margin</p>
+                      <p className="nexora-label">{t('businesses.netMargin')}</p>
                       <p className="mt-0.5 font-mono-num font-semibold text-[var(--color-text-primary)]">
-                        {formatPercent(fin.profitMarginPct)}
+                        {fin.completeness.canComputeFullProfitability
+                          ? formatPercent(fin.profitMarginPct)
+                          : t('common.provenance.incompleteShort')}
                       </p>
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--color-text-muted)]">
                     <span>
-                      Capacity:{' '}
+                      {t('businesses.capacityLine')}{' '}
                       <strong className="font-mono-num text-[var(--color-text-secondary)]">
-                        {p.baselineVariables.productionCapacity} {p.unitLabel}s/mo
+                        {p.baselineVariables.productionCapacity > 0
+                          ? t('businesses.capacityVal', {
+                              count: p.baselineVariables.productionCapacity,
+                              unit: meta.unitLabel,
+                            })
+                          : t('common.provenance.missing')}
                       </strong>
                     </span>
                     <span>
-                      Team:{' '}
+                      {t('businesses.teamLine')}{' '}
                       <strong className="font-mono-num text-[var(--color-text-secondary)]">
-                        {p.baselineVariables.employeeCount} staff
+                        {p.baselineVariables.employeeCount > 0 ||
+                        p.dataProvenance?.['var.employeeCount']?.classification !== 'missing'
+                          ? t('common.units.staffCount', {
+                              count: p.baselineVariables.employeeCount,
+                            })
+                          : t('common.provenance.missing')}
                       </strong>
                     </span>
                     <span>
-                      Scenarios:{' '}
+                      {t('businesses.scenariosLine')}{' '}
                       <strong className="font-mono-num text-[var(--color-text-secondary)]">
-                        {p.savedScenarios.length}
+                        {formatInteger(p.savedScenarios.length)}
                       </strong>
                     </span>
                   </div>
@@ -400,7 +639,7 @@ export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
                         className="min-h-[32px] px-2"
                       >
                         <FileDown className="h-3.5 w-3.5 text-[var(--color-accent)]" />
-                        <span>PDF</span>
+                        <span>{t('businesses.pdf')}</span>
                       </Button>
                       <span className="h-4 w-px bg-[var(--color-border)]" aria-hidden="true" />
                       <Button
@@ -410,9 +649,19 @@ export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
                         className="min-h-[32px] px-2"
                       >
                         <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--color-positive)]" />
-                        <span>CSV</span>
+                        <span>{t('businesses.csv')}</span>
                       </Button>
                     </div>
+
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => onEditPlan(p)}
+                      className="min-h-[34px] px-2.5"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>{t('businesses.editBtn')}</span>
+                    </Button>
 
                     <Button
                       variant="ghost"
@@ -421,40 +670,54 @@ export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
                       className="min-h-[34px] px-2.5"
                     >
                       <Copy className="h-3.5 w-3.5" />
-                      <span>Duplicate</span>
+                      <span>{t('businesses.duplicate')}</span>
                     </Button>
 
-                    {plans.length > 1 && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setConfirmDeleteId(p.id)}
-                        className="min-h-[34px] px-2.5 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>Delete</span>
-                      </Button>
-                    )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => onToggleArchivePlan(p.id)}
+                      className="min-h-[34px] px-2.5"
+                    >
+                      {p.archived ? (
+                        <ArchiveRestore className="h-3.5 w-3.5 text-[var(--color-analytical)]" />
+                      ) : (
+                        <Archive className="h-3.5 w-3.5" />
+                      )}
+                      <span>{p.archived ? t('businesses.unarchiveBtn') : t('businesses.archiveBtn')}</span>
+                    </Button>
+
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setConfirmDeleteId(p.id)}
+                      className="min-h-[34px] px-2.5 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>{t('businesses.deleteBtn')}</span>
+                    </Button>
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    {!isActive && (
+                    {!isActive && !p.archived && (
                       <Button
                         variant="secondary"
                         size="sm"
                         onClick={() => onSelectPlan(p.id)}
                       >
-                        Set Active
+                        {t('businesses.setActive')}
                       </Button>
                     )}
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => onLaunchSimulatorForPlan(p.id)}
-                    >
-                      <Cpu className="h-3.5 w-3.5" />
-                      <span>Simulate</span>
-                    </Button>
+                    {!p.archived && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => onLaunchSimulatorForPlan(p.id)}
+                      >
+                        <Cpu className="h-3.5 w-3.5" />
+                        <span>{t('businesses.simulate')}</span>
+                      </Button>
+                    )}
                   </div>
                 </div>
               </LedgerCard>
@@ -462,12 +725,14 @@ export const BusinessPlansView: React.FC<BusinessPlansViewProps> = ({
           })}
         </div>
       )}
+        </>
+      )}
 
       <ConfirmDialog
         open={confirmDeleteId !== null}
-        title="Delete Business Model?"
-        message="This will permanently remove the selected business model and its saved scenarios from your local workspace."
-        confirmLabel="Delete Model"
+        title={t('businesses.deleteDialogTitle')}
+        message={t('businesses.deleteDialogMsg')}
+        confirmLabel={t('businesses.deleteDialogConfirm')}
         danger
         onConfirm={() => {
           if (confirmDeleteId) onDeletePlan(confirmDeleteId);

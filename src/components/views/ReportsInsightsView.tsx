@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   FileBarChart2,
   FileDown,
@@ -7,6 +8,7 @@ import {
   Sparkles,
   Copy,
   Check,
+  CheckCircle2,
   X,
   Clock,
   Info,
@@ -26,11 +28,25 @@ import {
 } from '../../engine/financialEngine';
 import {
   Button,
+  DataOriginBadge,
   EmptyState,
+  IncompleteFinancialsCard,
   LedgerCard,
   StatusBadge,
+  UnverifiedReviewBanner,
   type StatusTone,
 } from '../common/UiPrimitives';
+import { MiniRevenueSparkBars } from '../charts/EnterpriseCharts';
+import {
+  formatDateValue,
+  formatInteger,
+  getLocalizedPlanMeta,
+  getLocalizedScenarioText,
+  localizeSavedReportSummary,
+  translateBusinessType,
+  translateRiskLevel,
+  translateScenarioMode,
+} from '../../i18n';
 
 interface ReportsInsightsViewProps {
   plan: BusinessPlan;
@@ -43,6 +59,9 @@ interface ReportsInsightsViewProps {
   onGenerateReport: (recommendations: string[]) => void;
   onExportPDF: (recommendations: string[]) => void;
   onExportCSV: (recommendations: string[]) => void;
+  onOpenBuilder?: () => void;
+  onConfirmAllAssumptions?: () => void;
+  onVerifyAllActual?: () => void;
 }
 
 export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
@@ -56,9 +75,18 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
   onGenerateReport,
   onExportPDF,
   onExportCSV,
+  onOpenBuilder,
+  onConfirmAllAssumptions,
+  onVerifyAllActual,
 }) => {
+  const { t, i18n } = useTranslation();
   const [shareOpen, setShareOpen] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
+
+  const planMeta = getLocalizedPlanMeta(plan, t);
+  const modeLabel = translateScenarioMode(scenarioMode, t);
+  const modeBadge = i18n.language === 'ar' ? modeLabel : modeLabel.toUpperCase();
+  const completeness = simulatedFinancials.completeness;
 
   useEffect(() => {
     if (!shareOpen) return;
@@ -71,71 +99,103 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
 
   const strategicRecommendations = useMemo(() => {
     const recs: string[] = [];
+    if (!simulatedFinancials.completeness.canComputeFullProfitability) {
+      recs.push(t('common.provenance.incompleteBody'));
+      return recs;
+    }
     if (simulatedFinancials.breakEvenUnits === null) {
       recs.push(
-        `Raise effective price above unit variable cost (${formatEGPDecimal(
-          simulatedFinancials.effectiveUnitVariableCost
-        )}/${plan.unitLabel}) or trim supplier waste (${variables.productionWastePct}%) before scaling.`
+        t('reports.recNoBreakEven', {
+          cost: formatEGPDecimal(simulatedFinancials.effectiveUnitVariableCost),
+          unit: planMeta.unitLabel,
+          waste: variables.productionWastePct,
+        })
       );
     } else {
       recs.push(
-        `Prioritize locking in ${simulatedFinancials.breakEvenUnits.toLocaleString(
-          'en-US'
-        )} ${plan.unitLabel}s/month early via recurring neighborhood bundles or pre-orders.`
+        t('reports.recBreakEven', {
+          units: formatInteger(simulatedFinancials.breakEvenUnits),
+          unit: planMeta.unitLabel,
+        })
       );
     }
 
     if (simulatedFinancials.profitMarginPct < 12) {
       recs.push(
-        `Simulated net margin is ${formatPercent(
-          simulatedFinancials.profitMarginPct
-        )}; negotiate bulk supplier rates or review fixed rent/labor (${formatEGP(
-          simulatedFinancials.monthlyFixedCost
-        )}/mo) before committing capital.`
+        t('reports.recTightMargin', {
+          margin: formatPercent(simulatedFinancials.profitMarginPct),
+          fixed: formatEGP(simulatedFinancials.monthlyFixedCost),
+        })
       );
     } else {
       recs.push(
-        `Preserve emergency liquidity (${formatEGP(
-          plan.capitalAllocation.emergencyReserve
-        )}) through month 3 before reinvesting net cash flow into capacity expansion.`
+        t('reports.recHealthyMargin', {
+          reserve: formatEGP(plan.capitalAllocation.emergencyReserve),
+        })
       );
     }
 
     const topRisk = [...riskItems].sort((a, b) => b.score - a.score)[0];
     if (topRisk) {
       recs.push(
-        `Address highest modeled risk (${topRisk.title}, score ${topRisk.score}/25): ${topRisk.mitigationOptions[0]}`
+        t('reports.recTopRisk', {
+          title: topRisk.title,
+          score: topRisk.score,
+          mitigation: topRisk.mitigationOptions[0],
+        })
       );
     }
     return recs;
-  }, [plan, variables, simulatedFinancials, riskItems]);
+  }, [plan, planMeta.unitLabel, variables, simulatedFinancials, riskItems, t]);
 
   const profitDelta = simulatedFinancials.netProfit - baselineFinancials.netProfit;
   const topRisks = [...riskItems].sort((a, b) => b.score - a.score);
 
   const shareText = useMemo(() => {
+    if (!simulatedFinancials.completeness.canComputeFullProfitability) {
+      return [
+        t('reports.shareTextHeader', { name: planMeta.name, location: planMeta.location }),
+        t('reports.shareTextScenario', { mode: modeBadge, industry: planMeta.industry }),
+        t('common.exports.incompleteBannerPdf'),
+        t('common.provenance.incompleteBody'),
+      ].join('\n');
+    }
+    const beText =
+      simulatedFinancials.breakEvenUnits !== null
+        ? `${formatInteger(simulatedFinancials.breakEvenUnits)} ${planMeta.unitLabel}${t('common.units.perMonth')}`
+        : t('common.units.unviableMargin');
     return [
-      `NEXORA Executive Report — ${plan.name} (${plan.location})`,
-      `Scenario: ${scenarioMode.toUpperCase()} | Industry: ${plan.industry}`,
-      `Available Capital: ${formatEGP(plan.availableCapital)} | Startup Cost: ${formatEGP(
-        baselineFinancials.totalStartupCost
-      )}`,
-      `Monthly Revenue: ${formatEGP(simulatedFinancials.monthlyRevenue)} | Net Profit: ${formatEGP(
-        simulatedFinancials.netProfit,
-        true
-      )} (${formatPercent(simulatedFinancials.profitMarginPct)})`,
-      `Break-Even: ${
-        simulatedFinancials.breakEvenUnits !== null
-          ? `${simulatedFinancials.breakEvenUnits} ${plan.unitLabel}s/mo`
-          : 'Unviable Margin'
-      } | Risk Score: ${simulatedFinancials.overallRiskScore}/100 (${simulatedFinancials.riskLevel})`,
+      t('reports.shareTextHeader', { name: planMeta.name, location: planMeta.location }),
+      t('reports.shareTextScenario', { mode: modeBadge, industry: planMeta.industry }),
+      t('reports.shareTextCapital', {
+        avail: formatEGP(plan.availableCapital),
+        startup: formatEGP(baselineFinancials.totalStartupCost),
+      }),
+      t('reports.shareTextFin', {
+        rev: formatEGP(simulatedFinancials.monthlyRevenue),
+        profit: formatEGP(simulatedFinancials.netProfit, true),
+        margin: formatPercent(simulatedFinancials.profitMarginPct),
+      }),
+      t('reports.shareTextRisk', {
+        be: beText,
+        score: simulatedFinancials.overallRiskScore,
+        level: translateRiskLevel(simulatedFinancials.riskLevel, t),
+      }),
       '',
-      'Key Strategic Recommendations:',
+      t('reports.shareTextRecs'),
       ...strategicRecommendations.map((r, i) => `${i + 1}. ${r}`),
       '',
-      'Note: Projections are deterministic simulations based on user-entered assumptions, not verified market guarantees.',
+      t('reports.shareTextNote'),
     ].join('\n');
-  }, [plan, scenarioMode, baselineFinancials, simulatedFinancials, strategicRecommendations]);
+  }, [
+    plan.availableCapital,
+    planMeta,
+    modeBadge,
+    baselineFinancials,
+    simulatedFinancials,
+    strategicRecommendations,
+    t,
+  ]);
 
   const handleCopyShare = async () => {
     try {
@@ -157,21 +217,27 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
         <div className="space-y-1.5 min-w-0 max-w-2xl">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
             <span className="font-semibold text-[var(--color-analytical)]">
-              Briefings &amp; Insights
+              {t('reports.breadcrumb')}
             </span>
             <span aria-hidden="true">/</span>
-            <span className="font-medium text-[var(--color-text-primary)]">{plan.name}</span>
-            <StatusBadge tone="accent">{scenarioMode.toUpperCase()} Scenario</StatusBadge>
+            <span className="font-medium text-[var(--color-text-primary)]">{planMeta.name}</span>
+            <StatusBadge tone="accent">
+              {t('reports.scenarioBadge', { mode: modeBadge })}
+            </StatusBadge>
             {plan.isHypotheticalDemo && (
-              <StatusBadge tone="analytical">Hypothetical Demo</StatusBadge>
+              <StatusBadge tone="analytical">{t('reports.hypotheticalDemo')}</StatusBadge>
             )}
+            <DataOriginBadge
+              origin={completeness.dataOrigin}
+              isDemo={plan.isHypotheticalDemo}
+              isForecast={scenarioMode !== 'baseline'}
+            />
           </div>
           <h1 className="nexora-page-title text-[var(--color-text-primary)]">
-            Reports &amp; Strategic Insights
+            {t('reports.title')}
           </h1>
           <p className="text-sm text-[var(--color-text-secondary)]">
-            Institutional 10-section executive briefing structured for export, stakeholder review,
-            and snapshot archiving.
+            {t('reports.subtitle')}
           </p>
         </div>
 
@@ -182,7 +248,7 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
             onClick={() => onGenerateReport(strategicRecommendations)}
           >
             <Sparkles className="h-3.5 w-3.5" />
-            <span>Generate Report</span>
+            <span>{t('reports.generateReport')}</span>
           </Button>
           <div className="inline-flex items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface-secondary)] p-0.5">
             <Button
@@ -191,7 +257,7 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
               onClick={() => onExportPDF(strategicRecommendations)}
             >
               <FileDown className="h-3.5 w-3.5 text-[var(--color-analytical)]" />
-              <span>Download PDF</span>
+              <span>{t('reports.downloadPdf')}</span>
             </Button>
             <Button
               variant="ghost"
@@ -199,119 +265,160 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
               onClick={() => onExportCSV(strategicRecommendations)}
             >
               <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--color-positive)]" />
-              <span>Export CSV</span>
+              <span>{t('reports.exportCsv')}</span>
             </Button>
           </div>
           <Button variant="secondary" size="sm" onClick={() => setShareOpen(true)}>
             <Share2 className="h-3.5 w-3.5" />
-            <span>Share</span>
+            <span>{t('reports.share')}</span>
           </Button>
         </div>
       </header>
 
+      <UnverifiedReviewBanner
+        completeness={completeness}
+        isDemo={plan.isHypotheticalDemo}
+        onEditInBuilder={onOpenBuilder}
+        onConfirmAllAssumptions={onConfirmAllAssumptions}
+        onVerifyAllActual={onVerifyAllActual}
+      />
+
       {/* Unified Executive Briefing Dossier Document */}
       <LedgerCard variant="elevated" className="overflow-hidden">
         {/* Dossier Masthead & Key Figures */}
-        <div className="p-5 sm:p-6 bg-[var(--color-surface-secondary)]/55 border-b border-[var(--color-border)] space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <p className="text-[11px] font-mono-num uppercase tracking-wider text-[var(--color-text-muted)]">
-                Executive Venture Dossier · {plan.industry} · {plan.location}
+        <div className="p-5 sm:p-6 bg-gradient-to-br from-[#FAF0F4] via-[#F7E8EE] to-[#F3E1E8] dark:from-[#2B0C1A]/85 dark:via-[#17060D]/90 dark:to-[#110409] border-b border-[var(--color-border)] space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-[11px] font-mono-num uppercase tracking-wider text-[var(--color-accent-soft)]">
+                {t('reports.dossierMasthead', {
+                  industry: planMeta.industry,
+                  location: planMeta.location,
+                })}
               </p>
-              <h2 className="text-lg font-bold font-display text-[var(--color-text-primary)] mt-0.5">
-                {plan.name} — Financial &amp; Strategic Briefing
+              <h2 className="text-lg sm:text-xl font-bold font-display text-[var(--color-text-primary)] mt-0.5">
+                {t('reports.dossierTitle', { name: planMeta.name })}
               </h2>
+              <div className="flex flex-wrap items-center gap-2 mt-1">
+                <span className="text-xs font-mono-num text-[var(--color-text-muted)]">
+                  {t('reports.modeLine', { mode: modeBadge })}
+                </span>
+                <DataOriginBadge origin={completeness.dataOrigin} isDemo={plan.isHypotheticalDemo} />
+              </div>
             </div>
-            <span className="text-xs font-mono-num text-[var(--color-text-muted)]">
-              Mode: {scenarioMode.toUpperCase()}
-            </span>
+            {completeness.canComputeProjections && simulatedFinancials.twelveMonthProjection.length > 0 && (
+              <MiniRevenueSparkBars
+                values={simulatedFinancials.twelveMonthProjection.slice(0, 8).map((p) => p.revenue)}
+                className="w-36 shrink-0"
+              />
+            )}
           </div>
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-3 border-t border-[var(--color-border)]">
             <div>
-              <span className="nexora-label">Monthly Revenue</span>
+              <span className="nexora-label">{t('reports.monthlyRevenue')}</span>
               <p className="text-lg font-bold nexora-metric text-[var(--color-analytical)] whitespace-nowrap mt-0.5">
-                {formatEGP(simulatedFinancials.monthlyRevenue)}
+                {completeness.canComputeRevenue
+                  ? formatEGP(simulatedFinancials.monthlyRevenue)
+                  : t('common.provenance.incompleteShort')}
               </p>
             </div>
             <div>
-              <span className="nexora-label">Net Profit ({formatPercent(simulatedFinancials.profitMarginPct)})</span>
+              <span className="nexora-label">
+                {t('reports.netProfitMargin', {
+                  margin: completeness.canComputeFullProfitability
+                    ? formatPercent(simulatedFinancials.profitMarginPct)
+                    : t('common.provenance.incompleteShort'),
+                })}
+              </span>
               <p
                 className={`text-lg font-bold nexora-metric whitespace-nowrap mt-0.5 ${
-                  simulatedFinancials.netProfit >= 0
-                    ? 'text-[var(--color-positive)]'
-                    : 'text-[var(--color-danger)]'
+                  !completeness.canComputeFullProfitability
+                    ? 'text-[var(--color-text-muted)]'
+                    : simulatedFinancials.netProfit >= 0
+                      ? 'text-[var(--color-positive)]'
+                      : 'text-[var(--color-danger)]'
                 }`}
               >
-                {formatEGP(simulatedFinancials.netProfit, true)}
+                {completeness.canComputeFullProfitability
+                  ? formatEGP(simulatedFinancials.netProfit, true)
+                  : t('common.provenance.incompleteShort')}
               </p>
             </div>
             <div>
-              <span className="nexora-label">Break-Even Volume</span>
+              <span className="nexora-label">{t('reports.breakEvenVolume')}</span>
               <p className="text-lg font-bold nexora-metric text-[var(--color-text-primary)] whitespace-nowrap mt-0.5">
-                {simulatedFinancials.breakEvenUnits !== null
-                  ? `${simulatedFinancials.breakEvenUnits} ${plan.unitLabel}s/mo`
-                  : 'Unviable'}
+                {!completeness.canComputeFullProfitability
+                  ? t('common.provenance.incompleteShort')
+                  : simulatedFinancials.breakEvenUnits !== null
+                    ? `${formatInteger(simulatedFinancials.breakEvenUnits)} ${planMeta.unitLabel}${t('common.units.perMonth')}`
+                    : t('common.units.unviable')}
               </p>
             </div>
             <div>
-              <span className="nexora-label">Composite Risk Score</span>
+              <span className="nexora-label">{t('reports.compositeRisk')}</span>
               <p className="text-lg font-bold nexora-metric text-[var(--color-text-primary)] whitespace-nowrap mt-0.5">
-                {simulatedFinancials.overallRiskScore}/100 ({simulatedFinancials.riskLevel})
+                {completeness.canComputeFullProfitability
+                  ? `${formatInteger(simulatedFinancials.overallRiskScore)}/100 (${translateRiskLevel(simulatedFinancials.riskLevel, t)})`
+                  : t('common.provenance.incompleteShort')}
               </p>
             </div>
           </div>
         </div>
 
+        {!completeness.canComputeFullProfitability ? (
+          <div className="p-5 sm:p-6">
+            <IncompleteFinancialsCard
+              missingFields={completeness.missingFields}
+              providedCount={completeness.providedRequiredCount}
+              totalCount={completeness.totalRequiredCount}
+              onOpenBuilder={onOpenBuilder}
+            />
+          </div>
+        ) : (
+          <>
         {/* Band A: 1. Executive Summary + 2. Business Model Overview */}
         <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 border-b border-[var(--color-border)]">
           <section className="lg:col-span-6 space-y-2.5">
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              1. Executive Summary
+              {t('reports.sec1Title')}
             </h2>
             <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-              {plan.name} ({plan.businessType} · {plan.industry}) in {plan.location} models{' '}
-              <strong className="font-mono-num text-[var(--color-text-primary)]">
-                {formatEGP(simulatedFinancials.monthlyRevenue)}
-              </strong>{' '}
-              in monthly revenue and{' '}
-              <strong
-                className={`font-mono-num ${
-                  simulatedFinancials.netProfit >= 0
-                    ? 'text-[var(--color-positive)]'
-                    : 'text-[var(--color-danger)]'
-                }`}
-              >
-                {formatEGP(simulatedFinancials.netProfit, true)}
-              </strong>{' '}
-              in net profit ({formatPercent(simulatedFinancials.profitMarginPct)} margin) under the{' '}
-              <span className="uppercase font-semibold">{scenarioMode}</span> simulation. Compared
-              to the baseline plan, net profit shifted by{' '}
-              <span className="font-mono-num text-[var(--color-text-primary)]">
-                {formatEGP(profitDelta, true)}
-              </span>
-              .
+              {t('reports.sec1Body', {
+                name: planMeta.name,
+                type: translateBusinessType(plan.businessType, t),
+                industry: planMeta.industry,
+                location: planMeta.location,
+                revenue: formatEGP(simulatedFinancials.monthlyRevenue),
+                profit: formatEGP(simulatedFinancials.netProfit, true),
+                margin: formatPercent(simulatedFinancials.profitMarginPct),
+                mode: modeBadge,
+                delta: formatEGP(profitDelta, true),
+              })}
             </p>
           </section>
 
-          <section className="lg:col-span-6 lg:border-l lg:border-[var(--color-border)] lg:pl-6 space-y-3">
+          <section className="lg:col-span-6 lg:border-s lg:border-[var(--color-border)] lg:ps-6 space-y-3">
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              2. Business Model Overview
+              {t('reports.sec2Title')}
             </h2>
             <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-              {plan.conceptSummary}
+              {planMeta.conceptSummary}
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 text-[11px]">
               <div className="rounded-[var(--radius-sm)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-2.5">
-                <span className="text-[var(--color-text-muted)]">Target Customer</span>
+                <span className="text-[var(--color-text-muted)]">
+                  {t('reports.targetCustomer')}
+                </span>
                 <p className="text-[var(--color-text-primary)] font-medium mt-0.5">
-                  {plan.operationsMeta.targetCustomer}
+                  {planMeta.targetCustomer}
                 </p>
               </div>
               <div className="rounded-[var(--radius-sm)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-2.5">
-                <span className="text-[var(--color-text-muted)]">Distribution Model</span>
+                <span className="text-[var(--color-text-muted)]">
+                  {t('reports.distributionModel')}
+                </span>
                 <p className="text-[var(--color-text-primary)] font-medium mt-0.5">
-                  {plan.operationsMeta.distributionModel}
+                  {planMeta.distributionModel}
                 </p>
               </div>
             </div>
@@ -322,62 +429,91 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
         <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 border-b border-[var(--color-border)]">
           <section className="lg:col-span-6 space-y-3">
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              3. Capital Requirements
+              {t('reports.sec3Title')}
             </h2>
-            <div className="grid grid-cols-3 gap-2.5 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
               <div className="rounded-[var(--radius-sm)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3">
-                <p className="nexora-label">Available</p>
+                <p className="nexora-label">{t('reports.available')}</p>
                 <p className="font-mono-num font-bold text-[var(--color-text-primary)] mt-0.5 whitespace-nowrap">
                   {formatEGP(plan.availableCapital)}
                 </p>
               </div>
               <div className="rounded-[var(--radius-sm)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3">
-                <p className="nexora-label">Startup Cost</p>
+                <p className="nexora-label">{t('reports.upfrontOutlays')}</p>
                 <p className="font-mono-num font-bold text-[var(--color-accent)] mt-0.5 whitespace-nowrap">
-                  {formatEGP(baselineFinancials.totalStartupCost)}
+                  {formatEGP(baselineFinancials.upfrontOutlays)}
                 </p>
               </div>
               <div className="rounded-[var(--radius-sm)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3">
-                <p className="nexora-label">Unallocated</p>
+                <p className="nexora-label">{t('reports.openingCash')}</p>
+                <p className="font-mono-num font-bold text-[var(--color-positive)] mt-0.5 whitespace-nowrap">
+                  {formatEGP(baselineFinancials.openingCash)}
+                </p>
+              </div>
+              <div className="rounded-[var(--radius-sm)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3">
+                <p className="nexora-label">{t('reports.startupCost')}</p>
+                <p className="font-mono-num font-bold text-[var(--color-text-secondary)] mt-0.5 whitespace-nowrap">
+                  {formatEGP(baselineFinancials.totalStartupCost)}
+                </p>
+              </div>
+              <div className="col-span-2 sm:col-span-2 rounded-[var(--radius-sm)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3">
+                <p className="nexora-label">{t('reports.unallocated')}</p>
                 <p className="font-mono-num font-bold text-[var(--color-positive)] mt-0.5 whitespace-nowrap">
                   {formatEGP(baselineFinancials.remainingCapital, true)}
                 </p>
               </div>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-mono-num text-[var(--color-text-secondary)]">
-              <span>Equipment: {formatEGP(plan.capitalAllocation.equipment)}</span>
-              <span>Raw Materials: {formatEGP(plan.capitalAllocation.rawMaterials)}</span>
-              <span>Setup: {formatEGP(plan.capitalAllocation.setupCosts)}</span>
-              <span>Operations: {formatEGP(plan.capitalAllocation.operations)}</span>
-              <span>Marketing: {formatEGP(plan.capitalAllocation.marketing)}</span>
-              <span>Reserve: {formatEGP(plan.capitalAllocation.emergencyReserve)}</span>
+              <span>
+                {t('common.capitalLabels.equipment')}: {formatEGP(plan.capitalAllocation.equipment)}
+              </span>
+              <span>
+                {t('common.capitalLabels.rawMaterials')}:{' '}
+                {formatEGP(plan.capitalAllocation.rawMaterials)}
+              </span>
+              <span>
+                {t('common.capitalLabels.setupCosts')}: {formatEGP(plan.capitalAllocation.setupCosts)}
+              </span>
+              <span>
+                {t('common.capitalLabels.operations')}: {formatEGP(plan.capitalAllocation.operations)}
+              </span>
+              <span>
+                {t('common.capitalLabels.marketing')}: {formatEGP(plan.capitalAllocation.marketing)}
+              </span>
+              <span>
+                {t('common.capitalLabels.emergencyReserve')}:{' '}
+                {formatEGP(plan.capitalAllocation.emergencyReserve)}
+              </span>
             </div>
           </section>
 
-          <section className="lg:col-span-6 lg:border-l lg:border-[var(--color-border)] lg:pl-6 space-y-3">
+          <section className="lg:col-span-6 lg:border-s lg:border-[var(--color-border)] lg:ps-6 space-y-3">
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              4. Financial Assumptions ({scenarioMode.toUpperCase()})
+              {t('reports.sec4Title', { mode: modeBadge })}
             </h2>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
               {[
                 {
-                  label: 'Effective Price',
-                  value: `${formatEGPDecimal(simulatedFinancials.effectiveSellingPrice)}/${plan.unitLabel}`,
+                  label: t('reports.effPrice'),
+                  value: `${formatEGPDecimal(simulatedFinancials.effectiveSellingPrice)}/${planMeta.unitLabel}`,
                 },
                 {
-                  label: 'Unit Cost (incl. waste)',
+                  label: t('reports.unitCostInclWaste'),
                   value: formatEGPDecimal(simulatedFinancials.effectiveUnitVariableCost),
                 },
                 {
-                  label: 'Monthly Volume',
-                  value: `${simulatedFinancials.effectiveSalesVolume} ${plan.unitLabel}s`,
+                  label: t('reports.monthlyVolume'),
+                  value: `${formatInteger(simulatedFinancials.effectiveSalesVolume)} ${planMeta.unitLabel}`,
                 },
                 {
-                  label: 'Fixed Overhead',
-                  value: `${formatEGP(simulatedFinancials.monthlyFixedCost)}/mo`,
+                  label: t('reports.fixedOverhead'),
+                  value: `${formatEGP(simulatedFinancials.monthlyFixedCost)}${t('common.units.perMonth')}`,
                 },
-                { label: 'Tax Rate', value: `${variables.taxRatePct}%` },
-                { label: 'Demand Growth', value: `${variables.demandGrowthRatePct}%/mo` },
+                { label: t('reports.taxRate'), value: `${variables.taxRatePct}%` },
+                {
+                  label: t('reports.demandGrowth'),
+                  value: `${variables.demandGrowthRatePct}%${t('common.units.perMonth')}`,
+                },
               ].map((cell) => (
                 <div
                   key={cell.label}
@@ -397,37 +533,61 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
         <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 border-b border-[var(--color-border)]">
           <section className="lg:col-span-5 space-y-3">
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              5. Revenue and Cost Projections
+              {t('reports.sec5Title')}
             </h2>
             <div className="divide-y divide-[var(--color-border)] text-xs">
               <div className="flex justify-between py-2">
-                <span className="text-[var(--color-text-secondary)]">Monthly Revenue</span>
+                <span className="text-[var(--color-text-secondary)]">
+                  {t('reports.monthlyRevenue')}
+                </span>
                 <span className="font-mono-num font-semibold text-[var(--color-analytical)] whitespace-nowrap">
                   {formatEGP(simulatedFinancials.monthlyRevenue)}
                 </span>
               </div>
               <div className="flex justify-between py-2">
-                <span className="text-[var(--color-text-secondary)]">Variable Costs</span>
+                <span className="text-[var(--color-text-secondary)]">
+                  {t('reports.variableCosts')}
+                </span>
                 <span className="font-mono-num text-[var(--color-text-primary)] whitespace-nowrap">
                   {formatEGP(simulatedFinancials.monthlyVariableCost)}
                 </span>
               </div>
               <div className="flex justify-between py-2">
                 <span className="text-[var(--color-text-secondary)]">
-                  Fixed Operating &amp; Marketing Costs
+                  {t('reports.fixedOpMarketing')}
                 </span>
                 <span className="font-mono-num text-[var(--color-text-primary)] whitespace-nowrap">
                   {formatEGP(simulatedFinancials.monthlyFixedCost)}
                 </span>
               </div>
               <div className="flex justify-between py-2">
-                <span className="text-[var(--color-text-secondary)]">Applicable Taxes</span>
+                <span className="text-[var(--color-text-secondary)]">
+                  {t('reports.operatingProfitEbit')}
+                </span>
+                <span className="font-mono-num font-semibold text-[var(--color-text-primary)] whitespace-nowrap">
+                  {formatEGP(simulatedFinancials.operatingProfit, true)}
+                </span>
+              </div>
+              <div className="flex justify-between py-2">
+                <span className="text-[var(--color-text-secondary)]">
+                  {t('reports.applicableTaxes')}
+                </span>
                 <span className="font-mono-num text-[var(--color-text-muted)] whitespace-nowrap">
                   {formatEGP(simulatedFinancials.applicableTaxes)}
                 </span>
               </div>
+              <div className="flex justify-between py-2">
+                <span className="text-[var(--color-text-secondary)]">
+                  {t('reports.totalOutflows')}
+                </span>
+                <span className="font-mono-num font-semibold text-[var(--color-warning)] whitespace-nowrap">
+                  {formatEGP(simulatedFinancials.totalMonthlyOutflows)}
+                </span>
+              </div>
               <div className="flex justify-between py-2.5 font-bold text-sm">
-                <span className="text-[var(--color-text-primary)]">Net Profit (Month 1)</span>
+                <span className="text-[var(--color-text-primary)]">
+                  {t('reports.netProfitM1')}
+                </span>
                 <span
                   className={`font-mono-num whitespace-nowrap ${
                     simulatedFinancials.netProfit >= 0
@@ -441,31 +601,31 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
             </div>
           </section>
 
-          <section className="lg:col-span-7 lg:border-l lg:border-[var(--color-border)] lg:pl-6 space-y-3">
+          <section className="lg:col-span-7 lg:border-s lg:border-[var(--color-border)] lg:ps-6 space-y-3">
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              6. Scenario Comparison
+              {t('reports.sec6Title')}
             </h2>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
+              <table className="w-full text-start text-xs border-collapse">
                 <thead>
                   <tr className="border-b border-[var(--color-border)] text-[var(--color-text-muted)]">
-                    <th className="py-2 pr-3 font-medium">Scenario</th>
-                    <th className="py-2 px-3 text-right font-medium">Revenue</th>
-                    <th className="py-2 px-3 text-right font-medium">Net Profit</th>
-                    <th className="py-2 pl-3 text-right font-medium">Risk</th>
+                    <th className="py-2 pe-3 font-medium">{t('reports.colScenario')}</th>
+                    <th className="py-2 px-3 text-end font-medium">{t('reports.colRevenue')}</th>
+                    <th className="py-2 px-3 text-end font-medium">{t('reports.colNetProfit')}</th>
+                    <th className="py-2 ps-3 text-end font-medium">{t('reports.colRisk')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--color-border)]">
                   {plan.savedScenarios.slice(0, 5).map((s) => (
                     <tr key={s.id}>
-                      <td className="py-2 pr-3 font-medium text-[var(--color-text-primary)] max-w-[200px] truncate">
-                        {s.name}
+                      <td className="py-2 pe-3 font-medium text-[var(--color-text-primary)] max-w-[200px] truncate">
+                        {getLocalizedScenarioText(s, t).name}
                       </td>
-                      <td className="py-2 px-3 text-right font-mono-num whitespace-nowrap">
+                      <td className="py-2 px-3 text-end font-mono-num whitespace-nowrap">
                         {formatEGP(s.financials.monthlyRevenue)}
                       </td>
                       <td
-                        className={`py-2 px-3 text-right font-mono-num font-semibold whitespace-nowrap ${
+                        className={`py-2 px-3 text-end font-mono-num font-semibold whitespace-nowrap ${
                           s.financials.netProfit >= 0
                             ? 'text-[var(--color-positive)]'
                             : 'text-[var(--color-danger)]'
@@ -473,8 +633,8 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
                       >
                         {formatEGP(s.financials.netProfit, true)}
                       </td>
-                      <td className="py-2 pl-3 text-right font-mono-num text-[var(--color-text-muted)] whitespace-nowrap">
-                        {s.financials.overallRiskScore}/100
+                      <td className="py-2 ps-3 text-end font-mono-num text-[var(--color-text-muted)] whitespace-nowrap">
+                        {formatInteger(s.financials.overallRiskScore)}/100
                       </td>
                     </tr>
                   ))}
@@ -488,7 +648,7 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
         <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 border-b border-[var(--color-border)]">
           <section className="lg:col-span-6 space-y-3">
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              7. Risk Analysis (Composite Score: {simulatedFinancials.overallRiskScore}/100)
+              {t('reports.sec7Title', { score: simulatedFinancials.overallRiskScore })}
             </h2>
             <div className="divide-y divide-[var(--color-border)]">
               {topRisks.slice(0, 4).map((r) => (
@@ -500,45 +660,46 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
                     <p className="font-semibold text-[var(--color-text-primary)]">{r.title}</p>
                     <p className="text-[11px] text-[var(--color-text-muted)]">{r.category}</p>
                   </div>
-                  <StatusBadge tone={riskBadgeTone(r.score)}>{r.score}/25</StatusBadge>
+                  <StatusBadge tone={riskBadgeTone(r.score)}>
+                    {formatInteger(r.score)}/25
+                  </StatusBadge>
                 </div>
               ))}
             </div>
           </section>
 
-          <section className="lg:col-span-6 lg:border-l lg:border-[var(--color-border)] lg:pl-6 space-y-3">
+          <section className="lg:col-span-6 lg:border-s lg:border-[var(--color-border)] lg:ps-6 space-y-3">
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              8. Break-Even Analysis
+              {t('reports.sec8Title')}
             </h2>
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="rounded-[var(--radius-sm)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3">
-                <p className="nexora-label">Break-Even Volume</p>
+                <p className="nexora-label">{t('reports.breakEvenVolume')}</p>
                 <p className="mt-1 text-base font-bold nexora-metric text-[var(--color-text-primary)] whitespace-nowrap">
                   {simulatedFinancials.breakEvenUnits !== null
-                    ? `${simulatedFinancials.breakEvenUnits} ${plan.unitLabel}s/mo`
-                    : 'Unviable Margin'}
+                    ? `${formatInteger(simulatedFinancials.breakEvenUnits)} ${planMeta.unitLabel}${t('common.units.perMonth')}`
+                    : t('common.units.unviableMargin')}
                 </p>
               </div>
               <div className="rounded-[var(--radius-sm)] bg-[var(--color-surface-secondary)] border border-[var(--color-border)] p-3">
-                <p className="nexora-label">Contribution Margin / Unit</p>
+                <p className="nexora-label">{t('reports.cmPerUnit')}</p>
                 <p className="mt-1 text-base font-bold nexora-metric text-[var(--color-positive)] whitespace-nowrap">
                   {formatEGPDecimal(simulatedFinancials.contributionMarginPerUnit)}
                 </p>
               </div>
             </div>
             <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-              Current monthly volume ({simulatedFinancials.effectiveSalesVolume} {plan.unitLabel}s)
-              achieves{' '}
-              <strong className="font-mono-num text-[var(--color-text-primary)]">
-                {simulatedFinancials.breakEvenProgressPct.toFixed(0)}%
-              </strong>{' '}
-              of break-even coverage, with estimated capital payback in{' '}
-              <strong className="font-mono-num text-[var(--color-text-primary)]">
-                {simulatedFinancials.paybackMonths !== null
-                  ? `${simulatedFinancials.paybackMonths.toFixed(1)} months`
-                  : 'N/A under current parameters'}
-              </strong>
-              .
+              {t('reports.sec8Body', {
+                vol: formatInteger(simulatedFinancials.effectiveSalesVolume),
+                unit: planMeta.unitLabel,
+                pct: simulatedFinancials.breakEvenProgressPct.toFixed(0),
+                payback:
+                  simulatedFinancials.paybackMonths !== null
+                    ? t('reports.paybackMonthsVal', {
+                        months: simulatedFinancials.paybackMonths.toFixed(1),
+                      })
+                    : t('reports.paybackNa'),
+              })}
             </p>
           </section>
         </div>
@@ -547,14 +708,15 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
         <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
           <section className="lg:col-span-7 space-y-3">
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              9. Strategic Recommendations
+              {t('reports.sec9Title')}
             </h2>
             <ol className="space-y-2.5 text-xs text-[var(--color-text-secondary)] leading-relaxed">
               {strategicRecommendations.map((rec, i) => (
-                <li key={i} className="flex items-start gap-2.5">
-                  <span className="h-5 w-5 rounded-[var(--radius-xs)] bg-[var(--color-accent-subtle)] text-[var(--color-accent)] font-mono-num font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
-                    {i + 1}
-                  </span>
+                <li
+                  key={i}
+                  className="flex items-start gap-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-secondary)]/65 border border-[var(--color-border)] px-3 py-2"
+                >
+                  <CheckCircle2 className="h-4 w-4 text-[var(--color-positive)] shrink-0 mt-0.5" />
                   <span>{rec}</span>
                 </li>
               ))}
@@ -565,18 +727,16 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
             <div className="flex items-center gap-2">
               <Info className="h-4 w-4 text-[var(--color-warning)] shrink-0" />
               <h2 className="nexora-card-title text-[var(--color-text-primary)]">
-                10. Data Limitations &amp; Planning Boundaries
+                {t('reports.sec10Title')}
               </h2>
             </div>
             <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-              All figures in this report are deterministic outputs calculated from user-configured
-              assumptions (or clearly labeled hypothetical demo parameters for Nova Coffee Lab). They
-              do not represent audited accounting data, live supplier quotes, or guaranteed demand.
-              Verify local lease rates, tax obligations, and supplier contracts before investing real
-              capital.
+              {t('reports.sec10Body')}
             </p>
           </section>
         </div>
+          </>
+        )}
       </LedgerCard>
 
       {/* Saved Reports Archive */}
@@ -585,16 +745,18 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
           <div className="flex items-center gap-2">
             <FileBarChart2 className="h-4 w-4 text-[var(--color-accent)]" />
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              Saved Report Snapshots ({savedReports.length})
+              {t('reports.savedSnapshotsTitle', { count: savedReports.length })}
             </h2>
           </div>
-          <span className="text-xs text-[var(--color-text-muted)]">Local archive</span>
+          <span className="text-xs text-[var(--color-text-muted)]">
+            {t('reports.localArchive')}
+          </span>
         </div>
 
         {savedReports.length === 0 ? (
           <EmptyState
-            title="No snapshot reports saved yet"
-            description="Generate a report snapshot above to archive a timestamped executive brief for your active simulation."
+            title={t('reports.emptySnapshotsTitle')}
+            description={t('reports.emptySnapshotsDesc')}
             icon={<FileBarChart2 className="h-4 w-4" />}
             action={
               <Button
@@ -603,44 +765,60 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
                 onClick={() => onGenerateReport(strategicRecommendations)}
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>Generate Snapshot</span>
+                <span>{t('reports.generateSnapshotBtn')}</span>
               </Button>
             }
           />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {savedReports.map((rep) => (
-              <LedgerCard key={rep.id} variant="inset" className="p-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <p className="text-sm font-bold text-[var(--color-text-primary)] truncate">
-                      {rep.planName}
-                    </p>
-                    <StatusBadge tone="neutral">{rep.scenarioMode.toUpperCase()}</StatusBadge>
+            {savedReports.map((rep) => {
+              const repMode = translateScenarioMode(rep.scenarioMode, t);
+              return (
+                <LedgerCard key={rep.id} variant="inset" className="p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <p className="text-sm font-bold text-[var(--color-text-primary)] truncate">
+                        {rep.planId === 'demo-nova-coffee-lab'
+                          ? t('common.demo.novaCoffeeLab.name')
+                          : rep.planName}
+                      </p>
+                      <StatusBadge tone="neutral">{repMode}</StatusBadge>
+                      {rep.provenanceOrigin && <DataOriginBadge origin={rep.provenanceOrigin} />}
+                    </div>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-mono-num text-[var(--color-text-muted)] shrink-0">
+                      <Clock className="h-3 w-3" />
+                      {formatDateValue(rep.createdAt)}
+                    </span>
                   </div>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-mono-num text-[var(--color-text-muted)] shrink-0">
-                    <Clock className="h-3 w-3" />
-                    {new Date(rep.createdAt).toLocaleDateString()}
-                  </span>
-                </div>
-                <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-                  {rep.executiveSummary}
-                </p>
-                <div className="flex flex-wrap gap-3 text-[11px] font-mono-num pt-1 border-t border-[var(--color-border)]">
-                  <span>Rev {formatEGP(rep.revenue)}</span>
-                  <span
-                    className={
-                      rep.netProfit >= 0
-                        ? 'text-[var(--color-positive)] font-semibold'
-                        : 'text-[var(--color-danger)] font-semibold'
-                    }
-                  >
-                    Profit {formatEGP(rep.netProfit, true)}
-                  </span>
-                  <span className="text-[var(--color-text-muted)]">Risk {rep.riskScore}/100</span>
-                </div>
-              </LedgerCard>
-            ))}
+                  <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
+                    {localizeSavedReportSummary(rep, t)}
+                  </p>
+                  <div className="flex flex-wrap gap-3 text-[11px] font-mono-num pt-1 border-t border-[var(--color-border)]">
+                    {rep.incompleteMetrics ? (
+                      <span className="text-[var(--color-text-muted)]">
+                        {t('common.provenance.incompleteShort')}
+                      </span>
+                    ) : (
+                      <>
+                        <span>{t('reports.revShort', { amount: formatEGP(rep.revenue) })}</span>
+                        <span
+                          className={
+                            rep.netProfit >= 0
+                              ? 'text-[var(--color-positive)] font-semibold'
+                              : 'text-[var(--color-danger)] font-semibold'
+                          }
+                        >
+                          {t('reports.profitShort', { amount: formatEGP(rep.netProfit, true) })}
+                        </span>
+                        <span className="text-[var(--color-text-muted)]">
+                          {t('reports.riskShort', { score: rep.riskScore })}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </LedgerCard>
+              );
+            })}
           </div>
         )}
       </LedgerCard>
@@ -663,25 +841,24 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
                 id="share-report-title"
                 className="text-base font-bold font-display text-[var(--color-text-primary)]"
               >
-                Share Executive Brief
+                {t('reports.shareModalTitle')}
               </h3>
               <button
                 type="button"
                 onClick={() => setShareOpen(false)}
-                aria-label="Close share dialog"
+                aria-label={t('reports.closeShareAria')}
                 className="p-1 -m-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <p className="text-xs text-[var(--color-text-secondary)]">
-              Copy this structured summary for co-founders, mentors, or advisors, or download a
-              full PDF/CSV file.
+              {t('reports.shareModalDesc')}
             </p>
             <textarea
               id="share-executive-brief"
               name="shareExecutiveBrief"
-              aria-label="Executive brief text summary"
+              aria-label={t('reports.shareTextareaAria')}
               readOnly
               rows={11}
               value={shareText}
@@ -694,7 +871,7 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
                 onClick={() => onExportPDF(strategicRecommendations)}
               >
                 <FileDown className="h-3.5 w-3.5" />
-                <span>Download PDF</span>
+                <span>{t('reports.downloadPdf')}</span>
               </Button>
               <Button variant="primary" size="sm" onClick={handleCopyShare}>
                 {copiedShare ? (
@@ -702,7 +879,7 @@ export const ReportsInsightsView: React.FC<ReportsInsightsViewProps> = ({
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
                 )}
-                <span>{copiedShare ? 'Copied Summary' : 'Copy Executive Brief'}</span>
+                <span>{copiedShare ? t('reports.copiedBtn') : t('reports.copyBtn')}</span>
               </Button>
             </div>
           </div>

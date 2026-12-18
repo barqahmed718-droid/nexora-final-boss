@@ -3,10 +3,15 @@
 Compact navigation guide for targeted symbol retrieval (use Serena MCP to inspect exact implementations).
 
 ## Entry Points
-- `index.html` — Root document, Google Fonts (`Plus Jakarta Sans`, `DM Sans`, `JetBrains Mono`), `viewport-fit=cover`, initial dark class.
-- `src/main.tsx` — Calls `initNativeShell()` and mounts `App`.
+- `index.html` — Root document (`lang="en"`, `dir="ltr"`), Google Fonts (`Plus Jakarta Sans`, `DM Sans`, `JetBrains Mono`, `IBM Plex Sans Arabic`), `viewport-fit=cover`, initial dark class.
+- `src/main.tsx` — Calls `initNativeShell()`, awaits `initI18n()`, and mounts `App`.
 - `src/App.tsx` — Root component (`App`), active plan/scenario state, `localStorage` persistence (`nexora_v2_*`), `sendAdvisorQuestion` / `cancelAdvisorRequest`, `opportunityToDraft`, view routing across 12 sections.
-- `server.ts` — Express server (`startServer`), CORS allowlist (`isAllowedOrigin`), cached Gemini client (`getGeminiClient`), retry/timeout/fallback policy (`runGeminiWithPolicy`), `/api/health`, `/api/discover`, `/api/advisor`, static `dist/` serving in production.
+- `server.ts` — Express server (`startServer`), CORS allowlist (`isAllowedOrigin`), cached Gemini client (`getGeminiClient`), retry/timeout/fallback policy (`runGeminiWithPolicy`), `/api/health`, `/api/discover`, `/api/advisor` (with backward-compatible optional `language` support), static `dist/` serving in production.
+
+## Localization (`src/i18n/` & `src/locales/`)
+See `.agents/NEXORA_LOCALIZATION.md` for full details:
+- `src/i18n/{types,config,format,helpers,index}.ts` — `i18next` + `react-i18next` config, `nexora_v2_language` persistence, lazy `ar` bundle loader, `ar-EG-u-nu-latn` LTR-isolated formatters, and shared domain/demo translators.
+- `src/locales/{en,ar}/{common,charts,viewsA,viewsB,index}.ts` — Type-checked bilingual EN/AR resources.
 
 ## Layout & Shared UI
 - `src/components/layout/Sidebar.tsx` — `Sidebar`, `SIDEBAR_NAV_ITEMS` (12 nav items, desktop collapse, mobile drawer).

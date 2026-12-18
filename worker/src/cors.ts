@@ -1,4 +1,7 @@
-import type { Env } from './types';
+export interface CorsEnv {
+  APP_URL?: string;
+  CORS_ALLOWED_ORIGINS?: string;
+}
 
 const CAPACITOR_ORIGINS = new Set([
   'http://localhost',
@@ -10,7 +13,7 @@ const CAPACITOR_ORIGINS = new Set([
 const LOCAL_NETWORK_ORIGIN_RE =
   /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?$/i;
 
-function getConfiguredOrigins(env: Env, requestOrigin: string): Set<string> {
+function getConfiguredOrigins(env: CorsEnv, requestOrigin: string): Set<string> {
   const allowed = new Set<string>([requestOrigin]);
   const appUrl = env.APP_URL?.trim();
   if (appUrl && appUrl !== 'MY_APP_URL') {
@@ -33,7 +36,7 @@ function getConfiguredOrigins(env: Env, requestOrigin: string): Set<string> {
   return allowed;
 }
 
-export function isAllowedOrigin(origin: string, env: Env, requestOrigin: string): boolean {
+export function isAllowedOrigin(origin: string, env: CorsEnv, requestOrigin: string): boolean {
   if (CAPACITOR_ORIGINS.has(origin)) return true;
   if (LOCAL_NETWORK_ORIGIN_RE.test(origin)) return true;
   return getConfiguredOrigins(env, requestOrigin).has(origin);

@@ -1,10 +1,15 @@
 import type {
   BusinessPlan,
+  BusinessProvenanceMap,
   CalculatedFinancials,
   CapitalAllocation,
+  DataClassification,
+  FinancialCompletenessReport,
   FinancialPeriod,
   FounderSettings,
   MarketConditions,
+  MetricOriginCategory,
+  MetricTraceRecord,
   MonteCarloConfig,
   MonteCarloResult,
   MonthlyProjectionPoint,
@@ -12,7 +17,21 @@ import type {
   RiskItem,
   ScenarioMode,
   SensitivityRow,
+  TrackedFinancialFieldKey,
+  TrackedMetricKey,
 } from '../types/nexora';
+import { formatCurrency, formatPercentValue } from '../i18n/format';
+import {
+  ALL_CORE_COMPLETENESS_KEYS,
+  classifyMetricOriginFromInputs,
+  getFieldValueFromPlan,
+  REQUIRED_CAPITAL_KEYS,
+  REQUIRED_PROFITABILITY_KEYS,
+  REQUIRED_REVENUE_KEYS,
+  REQUIRED_UNIT_ECON_KEYS,
+  sanitizeBusinessProvenance,
+  summarizeProvenance,
+} from '../services/provenance';
 
 export function clampNonNegative(value: number): number {
   if (!Number.isFinite(value) || value < 0) return 0;
@@ -24,142 +43,400 @@ export function clampRange(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-export function sumCapitalAllocation(allocation: CapitalAllocation): number {
+export function sumUpfrontOutlays(allocation: CapitalAllocation): number {
   return (
     clampNonNegative(allocation.equipment) +
     clampNonNegative(allocation.rawMaterials) +
     clampNonNegative(allocation.setupCosts) +
+    clampNonNegative(allocation.marketing)
+  );
+}
+
+export function sumRetainedCashReserves(allocation: CapitalAllocation): number {
+  return (
     clampNonNegative(allocation.operations) +
-    clampNonNegative(allocation.marketing) +
     clampNonNegative(allocation.emergencyReserve)
   );
+}
+
+export function sumCapitalAllocation(allocation: CapitalAllocation): number {
+  return sumUpfrontOutlays(allocation) + sumRetainedCashReserves(allocation);
+}
+
+interface UnifiedRiskDimensions {
+  financial: { likelihood: number; impact: number };
+  supply: { likelihood: number; impact: number };
+  operational: { likelihood: number; impact: number };
+  demand: { likelihood: number; impact: number };
+  market: { likelihood: number; impact: number };
+  liquidity: { likelihood: number; impact: number };
+}
+
+function computeUnifiedRiskDimensions(params: {
+  availableCapital: number;
+  emergencyReserve: number;
+  isOverBudget: boolean;
+  remainingCapital: number;
+  openingCash: number;
+  monthlyRevenue: number;
+  monthlyVariableCost: number;
+  netProfit: number;
+  profitMarginPct: number;
+  contributionMarginPerUnit: number;
+  breakEvenUnits: number | null;
+  effectiveSalesVolume: number;
+  capacityUtilizationPct: number;
+  isCapacityConstrained: boolean;
+  supplierPriceChangePct: number;
+  customerRetentionPct: number;
+  discountPct: number;
+}): UnifiedRiskDimensions {
+  const safeCapital = clampNonNegative(params.availableCapital);
+  const costShare =
+    params.monthlyRevenue > 0 ? params.monthlyVariableCost / params.monthlyRevenue : 1;
+  const reserveRatio =
+    safeCapital > 0 ? clampNonNegative(params.emergencyReserve) / safeCapital : 0;
+
+  const finL =
+    params.contributionMarginPerUnit <= 0 || params.netProfit < 0
+      ? 5
+      : params.profitMarginPct < 5
+        ? 4
+        : params.profitMarginPct < 15
+          ? 3
+          : 2;
+  const finI =
+    params.contributionMarginPerUnit <= 0 || params.netProfit < 0
+      ? 5
+      : params.profitMarginPct < 12
+        ? 4
+        : 3;
+
+  const supplyL =
+    params.supplierPriceChangePct > 10 || costShare > 0.45
+      ? 4
+      : params.supplierPriceChangePct > 3
+        ? 3
+        : 2;
+  const supplyI = costShare > 0.5 ? 5 : costShare > 0.36 ? 4 : 3;
+
+  const opL =
+    params.capacityUtilizationPct > 90
+      ? 4
+      : params.capacityUtilizationPct > 80
+        ? 3
+        : 2;
+  const opI = params.isCapacityConstrained ? 4 : 3;
+
+  const demandL =
+    params.breakEvenUnits === null || params.effectiveSalesVolume < params.breakEvenUnits
+      ? 5
+      : params.customerRetentionPct < 55
+        ? 4
+        : params.effectiveSalesVolume < params.breakEvenUnits * 1.3
+          ? 3
+          : 2;
+  const demandI =
+    params.breakEvenUnits === null ||
+    params.effectiveSalesVolume < params.breakEvenUnits * 1.25
+      ? 4
+      : 3;
+
+  const marketL = params.discountPct > 8 ? 4 : params.discountPct > 4 ? 3 : 2;
+  const marketI = params.netProfit < 0 ? 4 : 3;
+
+  const liqL = params.isOverBudget
+    ? 5
+    : reserveRatio < 0.06 || params.netProfit < 0
+      ? 3
+      : 2;
+  const liqI =
+    params.openingCash < 3000
+      ? 5
+      : params.remainingCapital < 2000 || params.netProfit < 0
+        ? 4
+        : 3;
+
+  return {
+    financial: { likelihood: finL, impact: finI },
+    supply: { likelihood: supplyL, impact: supplyI },
+    operational: { likelihood: opL, impact: opI },
+    demand: { likelihood: demandL, impact: demandI },
+    market: { likelihood: marketL, impact: marketI },
+    liquidity: { likelihood: liqL, impact: liqI },
+  };
+}
+
+export function computeCompositeRiskScore(scores: ReadonlyArray<number>): number {
+  if (scores.length === 0) return 0;
+  const total = scores.reduce((sum, s) => sum + s, 0);
+  return Math.min(
+    100,
+    Math.max(4, Math.round((total / (scores.length * 25)) * 100))
+  );
+}
+
+export function getRiskLevelFromScore(
+  score: number
+): CalculatedFinancials['riskLevel'] {
+  if (score >= 70) return 'High';
+  if (score >= 48) return 'Elevated';
+  if (score >= 28) return 'Moderate';
+  return 'Low';
+}
+
+export function applyRiskMatrixToFinancials(
+  financials: CalculatedFinancials,
+  riskItems: ReadonlyArray<RiskItem>
+): CalculatedFinancials {
+  if (riskItems.length === 0) return financials;
+  const overallRiskScore = computeCompositeRiskScore(
+    riskItems.map((r) => r.score)
+  );
+  return {
+    ...financials,
+    overallRiskScore,
+    riskLevel: getRiskLevelFromScore(overallRiskScore),
+  };
 }
 
 /**
  * Pure deterministic financial & accounting engine.
  * Single source of truth used by Overview, Capital Planner, Digital Twin,
  * Financial Intelligence, Risk Analysis, Reports, and AI Advisor context.
+ *
+ * When `provenance` is provided:
+ * - Missing inputs are NEVER treated as real zeros.
+ * - Missing optional modifiers (discount, waste, supplier drift, efficiency) apply neutral multipliers.
+ * - Missing required inputs cleanly gate incomplete domains instead of emitting misleading metrics.
  */
 export function calculateFinancials(
   availableCapital: number,
   capitalAllocation: CapitalAllocation,
-  variables: OperatingVariables
+  variables: OperatingVariables,
+  provenance?: BusinessProvenanceMap,
+  meta?: { updatedAt?: string; isHypotheticalDemo?: boolean }
 ): CalculatedFinancials {
-  const safeCapital = clampNonNegative(availableCapital);
-  const totalStartupCost = sumCapitalAllocation(capitalAllocation);
-  const remainingCapital = safeCapital - totalStartupCost;
-  const isOverBudget = remainingCapital < 0;
+  const hasProvMap = Boolean(provenance);
+  const isProvided = (key: TrackedFinancialFieldKey): boolean => {
+    if (!provenance) return true;
+    const cls = provenance[key]?.classification;
+    return Boolean(cls && cls !== 'missing');
+  };
+  const getCls = (key: TrackedFinancialFieldKey): DataClassification => {
+    if (!provenance) {
+      return 'confirmed_assumption';
+    }
+    return provenance[key]?.classification ?? 'missing';
+  };
+  const getUpdated = (keys: ReadonlyArray<TrackedFinancialFieldKey>): string | undefined => {
+    if (!provenance) return meta?.updatedAt;
+    let latest: string | undefined = meta?.updatedAt;
+    for (const k of keys) {
+      const ts = provenance[k]?.updatedAt;
+      if (ts && (!latest || ts > latest)) {
+        latest = ts;
+      }
+    }
+    return latest;
+  };
+
+  const canComputeRevenue = REQUIRED_REVENUE_KEYS.every(isProvided);
+  const canComputeUnitEconomics = REQUIRED_UNIT_ECON_KEYS.every(isProvided);
+  const canComputeCapital = REQUIRED_CAPITAL_KEYS.every(isProvided);
+  const canComputeFullProfitability = REQUIRED_PROFITABILITY_KEYS.every(isProvided);
+  const canComputeProjections =
+    canComputeFullProfitability && canComputeCapital && isProvided('var.demandGrowthRatePct');
+
+  const safeCapital = isProvided('availableCapital') ? clampNonNegative(availableCapital) : 0;
+  const effectiveAlloc: CapitalAllocation = {
+    equipment: isProvided('cap.equipment') ? clampNonNegative(capitalAllocation.equipment) : 0,
+    rawMaterials: isProvided('cap.rawMaterials') ? clampNonNegative(capitalAllocation.rawMaterials) : 0,
+    setupCosts: isProvided('cap.setupCosts') ? clampNonNegative(capitalAllocation.setupCosts) : 0,
+    operations: isProvided('cap.operations') ? clampNonNegative(capitalAllocation.operations) : 0,
+    marketing: isProvided('cap.marketing') ? clampNonNegative(capitalAllocation.marketing) : 0,
+    emergencyReserve: isProvided('cap.emergencyReserve')
+      ? clampNonNegative(capitalAllocation.emergencyReserve)
+      : 0,
+  };
+
+  const upfrontOutlays = sumUpfrontOutlays(effectiveAlloc);
+  const retainedCashReserves = sumRetainedCashReserves(effectiveAlloc);
+  const totalStartupCost = upfrontOutlays + retainedCashReserves;
+  const remainingCapital = canComputeCapital ? safeCapital - totalStartupCost : 0;
+  const unallocatedCapital = remainingCapital;
+  const isOverBudget = canComputeCapital && remainingCapital < 0;
   const capitalUtilizationPct =
-    safeCapital > 0 ? Math.min(150, (totalStartupCost / safeCapital) * 100) : 0;
+    canComputeCapital && safeCapital > 0
+      ? Math.min(150, (totalStartupCost / safeCapital) * 100)
+      : 0;
 
   // Pricing
-  const sellingPrice = clampNonNegative(variables.sellingPrice);
-  const discountPct = clampRange(variables.discountPct, 0, 90);
+  const sellingPrice = isProvided('var.sellingPrice')
+    ? clampNonNegative(variables.sellingPrice)
+    : 0;
+  const discountPct =
+    hasProvMap && !isProvided('var.discountPct')
+      ? 0
+      : clampRange(variables.discountPct, 0, 90);
   const effectiveSellingPrice = sellingPrice * (1 - discountPct / 100);
 
-  // Unit variable cost (with supplier inflation & production waste)
-  const rawMaterialCost = clampNonNegative(variables.unitRawMaterialCost);
-  const supplierPriceChangePct = clampRange(variables.supplierPriceChangePct, -80, 300);
-  const productionWastePct = clampRange(variables.productionWastePct, 0, 60);
+  // Unit variable cost (with supplier inflation & production waste; neutral if modifier omitted)
+  const rawMaterialCost = isProvided('var.unitRawMaterialCost')
+    ? clampNonNegative(variables.unitRawMaterialCost)
+    : 0;
+  const supplierPriceChangePct =
+    hasProvMap && !isProvided('var.supplierPriceChangePct')
+      ? 0
+      : clampRange(variables.supplierPriceChangePct, -80, 300);
+  const productionWastePct =
+    hasProvMap && !isProvided('var.productionWastePct')
+      ? 0
+      : clampRange(variables.productionWastePct, 0, 60);
   const effectiveUnitVariableCost =
     rawMaterialCost *
     (1 + supplierPriceChangePct / 100) *
     (1 + productionWastePct / 100);
 
-  // Operations & Capacity
-  const productionCapacity = Math.max(1, clampNonNegative(variables.productionCapacity));
-  const operationalEfficiencyPct = clampRange(
-    variables.operationalEfficiencyPct,
-    20,
-    130
-  );
-  const effectiveCapacity = Math.max(
-    1,
-    Math.round(productionCapacity * (operationalEfficiencyPct / 100))
-  );
+  // Operations & Capacity (neutral 100% if efficiency modifier omitted on real models)
+  const hasCapacity = isProvided('var.productionCapacity');
+  const productionCapacity = hasCapacity
+    ? Math.max(1, clampNonNegative(variables.productionCapacity))
+    : 0;
+  const operationalEfficiencyPct =
+    hasProvMap && !isProvided('var.operationalEfficiencyPct')
+      ? 100
+      : clampRange(variables.operationalEfficiencyPct, 20, 130);
+  const effectiveCapacity = hasCapacity
+    ? Math.max(1, Math.round(productionCapacity * (operationalEfficiencyPct / 100)))
+    : 0;
 
-  // Demand & Volume
-  const requestedSalesVolume = clampNonNegative(variables.monthlySalesVolume);
-  const effectiveSalesVolume = Math.min(requestedSalesVolume, effectiveCapacity);
-  const isCapacityConstrained = requestedSalesVolume > effectiveCapacity;
-  const capacityUtilizationPct = Math.min(
-    100,
-    (effectiveSalesVolume / effectiveCapacity) * 100
-  );
+  // Demand & Volume (never artificially cap revenue by missing capacity)
+  const requestedSalesVolume = isProvided('var.monthlySalesVolume')
+    ? clampNonNegative(variables.monthlySalesVolume)
+    : 0;
+  const effectiveSalesVolume = hasCapacity
+    ? Math.min(requestedSalesVolume, effectiveCapacity)
+    : requestedSalesVolume;
+  const isCapacityConstrained = hasCapacity && requestedSalesVolume > effectiveCapacity;
+  const capacityUtilizationPct =
+    effectiveCapacity > 0
+      ? Math.min(100, (effectiveSalesVolume / effectiveCapacity) * 100)
+      : 0;
 
-  // Costs (avoid double counting: fixed operating costs = labor + rent + utilities + transport + marketing)
-  const laborExpenses = clampNonNegative(variables.laborExpenses);
-  const rentExpenses = clampNonNegative(variables.rentExpenses);
-  const utilitiesExpenses = clampNonNegative(variables.utilitiesExpenses);
-  const transportationExpenses = clampNonNegative(variables.transportationExpenses);
-  const monthlyMarketingBudget = clampNonNegative(variables.monthlyMarketingBudget);
+  // Fixed operating costs
+  const laborExpenses = isProvided('var.laborExpenses')
+    ? clampNonNegative(variables.laborExpenses)
+    : 0;
+  const rentExpenses = isProvided('var.rentExpenses')
+    ? clampNonNegative(variables.rentExpenses)
+    : 0;
+  const utilitiesExpenses = isProvided('var.utilitiesExpenses')
+    ? clampNonNegative(variables.utilitiesExpenses)
+    : 0;
+  const transportationExpenses = isProvided('var.transportationExpenses')
+    ? clampNonNegative(variables.transportationExpenses)
+    : 0;
+  const monthlyMarketingBudget = isProvided('var.monthlyMarketingBudget')
+    ? clampNonNegative(variables.monthlyMarketingBudget)
+    : 0;
 
-  const monthlyVariableCost = effectiveSalesVolume * effectiveUnitVariableCost;
+  const monthlyVariableCost = canComputeUnitEconomics && canComputeRevenue
+    ? effectiveSalesVolume * effectiveUnitVariableCost
+    : 0;
   const monthlyFixedCost =
     laborExpenses +
     rentExpenses +
     utilitiesExpenses +
     transportationExpenses +
     monthlyMarketingBudget;
-  const totalMonthlyExpenses = monthlyVariableCost + monthlyFixedCost;
+  const totalMonthlyExpenses = canComputeFullProfitability
+    ? monthlyVariableCost + monthlyFixedCost
+    : 0;
 
   // Revenue & Profit
-  const monthlyRevenue = effectiveSellingPrice * effectiveSalesVolume;
-  const grossProfit = monthlyRevenue - monthlyVariableCost;
-  const operatingProfit = monthlyRevenue - totalMonthlyExpenses;
+  const monthlyRevenue = canComputeRevenue
+    ? effectiveSellingPrice * effectiveSalesVolume
+    : 0;
+  const grossProfit = canComputeFullProfitability ? monthlyRevenue - monthlyVariableCost : 0;
+  const operatingProfit = canComputeFullProfitability
+    ? monthlyRevenue - totalMonthlyExpenses
+    : 0;
 
-  const taxRatePct = clampRange(variables.taxRatePct, 0, 60);
+  const taxRatePct = isProvided('var.taxRatePct')
+    ? clampRange(variables.taxRatePct, 0, 60)
+    : 0;
   const applicableTaxes =
-    operatingProfit > 0 ? operatingProfit * (taxRatePct / 100) : 0;
-  const netProfit = operatingProfit - applicableTaxes;
+    canComputeFullProfitability && operatingProfit > 0
+      ? operatingProfit * (taxRatePct / 100)
+      : 0;
+  const totalMonthlyOutflows = canComputeFullProfitability
+    ? totalMonthlyExpenses + applicableTaxes
+    : 0;
+  const netProfit = canComputeFullProfitability ? operatingProfit - applicableTaxes : 0;
 
   const grossMarginPct =
-    monthlyRevenue > 0 ? (grossProfit / monthlyRevenue) * 100 : 0;
+    canComputeFullProfitability && monthlyRevenue > 0
+      ? (grossProfit / monthlyRevenue) * 100
+      : 0;
   const operatingMarginPct =
-    monthlyRevenue > 0 ? (operatingProfit / monthlyRevenue) * 100 : 0;
+    canComputeFullProfitability && monthlyRevenue > 0
+      ? (operatingProfit / monthlyRevenue) * 100
+      : 0;
   const profitMarginPct =
-    monthlyRevenue > 0 ? (netProfit / monthlyRevenue) * 100 : 0;
+    canComputeFullProfitability && monthlyRevenue > 0
+      ? (netProfit / monthlyRevenue) * 100
+      : 0;
 
-  const contributionMarginPerUnit =
-    effectiveSellingPrice - effectiveUnitVariableCost;
+  const contributionMarginPerUnit = canComputeUnitEconomics
+    ? effectiveSellingPrice - effectiveUnitVariableCost
+    : 0;
 
   const breakEvenUnits =
-    contributionMarginPerUnit > 0
+    canComputeFullProfitability && contributionMarginPerUnit > 0
       ? Math.ceil(monthlyFixedCost / contributionMarginPerUnit)
       : null;
 
   const breakEvenRevenue =
     breakEvenUnits !== null ? breakEvenUnits * effectiveSellingPrice : null;
 
-  const breakEvenProgressPct =
-    breakEvenUnits !== null && breakEvenUnits > 0
+  const breakEvenProgressPct = canComputeFullProfitability
+    ? breakEvenUnits !== null && breakEvenUnits > 0
       ? Math.min(100, (effectiveSalesVolume / breakEvenUnits) * 100)
       : contributionMarginPerUnit > 0
         ? 100
-        : 0;
+        : 0
+    : 0;
 
   const paybackMonths =
-    netProfit > 0 && totalStartupCost > 0
-      ? totalStartupCost / netProfit
-      : netProfit > 0 && totalStartupCost === 0
-        ? 0
-        : null;
+    canComputeFullProfitability && canComputeCapital
+      ? netProfit > 0 && totalStartupCost > 0
+        ? totalStartupCost / netProfit
+        : netProfit > 0 && totalStartupCost === 0
+          ? 0
+          : null
+      : null;
 
   const roiAnnualPct =
-    totalStartupCost > 0 ? ((netProfit * 12) / totalStartupCost) * 100 : 0;
+    canComputeFullProfitability && canComputeCapital && totalStartupCost > 0
+      ? ((netProfit * 12) / totalStartupCost) * 100
+      : 0;
 
-  // Cash flow opening = available capital - initial non-buffer capex/setup, or remaining capital + emergency/ops
-  const openingCash = Math.max(
-    0,
-    remainingCapital +
-      clampNonNegative(capitalAllocation.operations) +
-      clampNonNegative(capitalAllocation.emergencyReserve)
-  );
+  // Cash flow opening = available capital - initial non-buffer capex/setup
+  const openingCash = canComputeCapital
+    ? Math.max(
+        0,
+        remainingCapital +
+          effectiveAlloc.operations +
+          effectiveAlloc.emergencyReserve
+      )
+    : 0;
   const monthlyCashFlow = netProfit;
-  const endingMonth1Cash = openingCash + monthlyCashFlow;
+  const endingMonth1Cash =
+    canComputeCapital && canComputeFullProfitability ? openingCash + monthlyCashFlow : 0;
 
   let breakEvenStatus: CalculatedFinancials['breakEvenStatus'];
-  if (contributionMarginPerUnit <= 0) {
+  if (!canComputeFullProfitability || contributionMarginPerUnit <= 0) {
     breakEvenStatus = 'Unviable Unit Margin';
   } else if (netProfit >= effectiveSellingPrice * 5 && profitMarginPct >= 5) {
     breakEvenStatus = 'Profitable';
@@ -169,95 +446,315 @@ export function calculateFinancials(
     breakEvenStatus = 'Operating Loss';
   }
 
-  // 24-month time-based projection with compounding demand growth & retention
-  const growthRate = clampRange(variables.demandGrowthRatePct, -15, 25) / 100;
-  const retentionFactor = clampRange(variables.customerRetentionPct, 20, 100) / 100;
-  const effectiveMonthlyGrowth = growthRate * (0.65 + 0.35 * retentionFactor);
-  const invDays = clampRange(variables.inventoryBufferDays, 1, 90);
-  const baseEmployees = Math.max(1, Math.round(variables.employeeCount));
-
+  // 24-month time-based projection ONLY when profitability, capital & growth rate are all provided
   const twentyFourMonthProjection: MonthlyProjectionPoint[] = [];
-  let cumulativeCashflow = -totalStartupCost;
-  let cashBalance = openingCash;
+  if (canComputeProjections) {
+    const growthRate = clampRange(variables.demandGrowthRatePct, -15, 25) / 100;
+    const retentionFactor =
+      hasProvMap && !isProvided('var.customerRetentionPct')
+        ? 1
+        : clampRange(variables.customerRetentionPct, 20, 100) / 100;
+    const effectiveMonthlyGrowth = growthRate * (0.65 + 0.35 * retentionFactor);
+    const invDays =
+      hasProvMap && !isProvided('var.inventoryBufferDays')
+        ? 14
+        : clampRange(variables.inventoryBufferDays, 1, 90);
+    const baseEmployees =
+      hasProvMap && !isProvided('var.employeeCount')
+        ? 1
+        : Math.max(1, Math.round(variables.employeeCount));
 
-  for (let m = 1; m <= 24; m++) {
-    const scaleFactor = Math.pow(1 + effectiveMonthlyGrowth, m - 1);
-    const projectedDemand = Math.round(requestedSalesVolume * scaleFactor);
-    const stepEmployees =
-      projectedDemand > effectiveCapacity
-        ? baseEmployees + Math.ceil((projectedDemand - effectiveCapacity) / 350)
-        : baseEmployees;
-    const stepCap =
-      effectiveCapacity +
-      (stepEmployees - baseEmployees) * Math.round(effectiveCapacity * 0.4);
-    const unitsSold = Math.min(projectedDemand, stepCap);
+    let cumulativeCashflow = -totalStartupCost;
+    let cashBalance = openingCash;
 
-    const rev = effectiveSellingPrice * unitsSold;
-    const varCost = effectiveUnitVariableCost * unitsSold;
-    const extraLabor =
-      stepEmployees > baseEmployees
-        ? (stepEmployees - baseEmployees) *
-          (laborExpenses / Math.max(1, baseEmployees))
-        : 0;
-    const fixCost = monthlyFixedCost + extraLabor;
-    const exp = varCost + fixCost;
-    const opProf = rev - exp;
-    const tax = opProf > 0 ? opProf * (taxRatePct / 100) : 0;
-    const mNet = opProf - tax;
+    for (let m = 1; m <= 24; m++) {
+      const scaleFactor = Math.pow(1 + effectiveMonthlyGrowth, m - 1);
+      const projectedDemand = Math.round(requestedSalesVolume * scaleFactor);
+      const stepEmployees =
+        projectedDemand > effectiveCapacity
+          ? baseEmployees + Math.ceil((projectedDemand - effectiveCapacity) / 350)
+          : baseEmployees;
+      const stepCap =
+        effectiveCapacity +
+        (stepEmployees - baseEmployees) * Math.round(effectiveCapacity * 0.4);
+      const unitsSold = Math.min(projectedDemand, stepCap);
 
-    cumulativeCashflow += mNet;
-    cashBalance += mNet;
-    const inventoryValue = Math.round((varCost / 30) * invDays);
+      const rev = effectiveSellingPrice * unitsSold;
+      const varCost = effectiveUnitVariableCost * unitsSold;
+      const extraLabor =
+        stepEmployees > baseEmployees
+          ? (stepEmployees - baseEmployees) *
+            (laborExpenses / Math.max(1, baseEmployees))
+          : 0;
+      const fixCost = monthlyFixedCost + extraLabor;
+      const exp = varCost + fixCost;
+      const opProf = rev - exp;
+      const tax = opProf > 0 ? opProf * (taxRatePct / 100) : 0;
+      const mNet = opProf - tax;
 
-    twentyFourMonthProjection.push({
-      month: m,
-      label: `M${m}`,
-      unitsSold,
-      revenue: Math.round(rev),
-      variableCosts: Math.round(varCost),
-      fixedCosts: Math.round(fixCost),
-      expenses: Math.round(exp),
-      operatingProfit: Math.round(opProf),
-      taxes: Math.round(tax),
-      monthlyNetProfit: Math.round(mNet),
-      cumulativeCashflow: Math.round(cumulativeCashflow),
-      cashBalance: Math.round(cashBalance),
-      inventoryValue,
-      recommendedEmployees: stepEmployees,
-    });
+      cumulativeCashflow += mNet;
+      cashBalance += mNet;
+      const inventoryValue = Math.round((varCost / 30) * invDays);
+
+      twentyFourMonthProjection.push({
+        month: m,
+        label: `M${m}`,
+        unitsSold,
+        revenue: Math.round(rev),
+        variableCosts: Math.round(varCost),
+        fixedCosts: Math.round(fixCost),
+        expenses: Math.round(exp),
+        operatingProfit: Math.round(opProf),
+        taxes: Math.round(tax),
+        monthlyNetProfit: Math.round(mNet),
+        cumulativeCashflow: Math.round(cumulativeCashflow),
+        cashBalance: Math.round(cashBalance),
+        inventoryValue,
+        recommendedEmployees: stepEmployees,
+      });
+    }
   }
 
   const twelveMonthProjection = twentyFourMonthProjection.slice(0, 12);
 
-  // Overall deterministic risk score (0-100, lower is safer)
-  let riskScore = 24;
-  if (isOverBudget) riskScore += 22;
-  if (contributionMarginPerUnit <= 0) riskScore += 35;
-  else if (profitMarginPct < 5) riskScore += 22;
-  else if (profitMarginPct < 15) riskScore += 10;
+  // Unified deterministic risk posture (only when profitability baseline is complete)
+  let overallRiskScore = 0;
+  if (canComputeFullProfitability) {
+    const riskDims = computeUnifiedRiskDimensions({
+      availableCapital: safeCapital,
+      emergencyReserve: effectiveAlloc.emergencyReserve,
+      isOverBudget,
+      remainingCapital,
+      openingCash,
+      monthlyRevenue,
+      monthlyVariableCost,
+      netProfit,
+      profitMarginPct,
+      contributionMarginPerUnit,
+      breakEvenUnits,
+      effectiveSalesVolume,
+      capacityUtilizationPct,
+      isCapacityConstrained,
+      supplierPriceChangePct,
+      customerRetentionPct:
+        hasProvMap && !isProvided('var.customerRetentionPct')
+          ? 65
+          : clampRange(variables.customerRetentionPct, 0, 100),
+      discountPct,
+    });
+    overallRiskScore = computeCompositeRiskScore(
+      Object.values(riskDims).map((d) => d.likelihood * d.impact)
+    );
+  }
+  const riskLevel = getRiskLevelFromScore(overallRiskScore);
 
-  if (netProfit < 0) riskScore += 18;
-  if (isCapacityConstrained) riskScore += 8;
-  const reserveRatio =
-    safeCapital > 0
-      ? clampNonNegative(capitalAllocation.emergencyReserve) / safeCapital
-      : 0;
-  if (reserveRatio < 0.06) riskScore += 10;
-  if (supplierPriceChangePct > 10) riskScore += 8;
+  const originLabelFromCategory = (origin: MetricOriginCategory): string => {
+    if (meta?.isHypotheticalDemo) return 'demo_sample';
+    if (origin === 'actual') return 'user_actual';
+    if (origin === 'assumed') return 'confirmed_assumption';
+    if (origin === 'mixed') return 'mixed_actual_and_assumed';
+    if (origin === 'unverified') return 'unverified_legacy_assumption';
+    return 'incomplete_missing_inputs';
+  };
 
-  const overallRiskScore = Math.min(98, Math.max(8, Math.round(riskScore)));
-  const riskLevel: CalculatedFinancials['riskLevel'] =
-    overallRiskScore >= 70
-      ? 'High'
-      : overallRiskScore >= 48
-        ? 'Elevated'
-        : overallRiskScore >= 28
-          ? 'Moderate'
-          : 'Low';
+  const buildTrace = (
+    id: TrackedMetricKey,
+    valueWhenReady: number | null,
+    isReady: boolean,
+    requiredKeys: ReadonlyArray<TrackedFinancialFieldKey>,
+    optionalKeys: ReadonlyArray<TrackedFinancialFieldKey>,
+    formula: string
+  ): MetricTraceRecord => {
+    const missingInputs = requiredKeys.filter((k) => !isProvided(k));
+    const activeKeys = [
+      ...requiredKeys,
+      ...optionalKeys.filter((k) => isProvided(k)),
+    ];
+    const inputs = activeKeys.map((k) => ({
+      key: k,
+      value: isProvided(k)
+        ? getFieldValueFromPlan(availableCapital, capitalAllocation, variables, k)
+        : null,
+      classification: getCls(k),
+    }));
+    const ready = isReady && missingInputs.length === 0;
+    const origin = ready
+      ? classifyMetricOriginFromInputs(inputs.map((i) => i.classification))
+      : 'incomplete';
+    return {
+      id,
+      value: ready ? valueWhenReady : null,
+      status: ready ? 'ready' : 'incomplete',
+      origin,
+      formula,
+      dataSource: originLabelFromCategory(origin),
+      inputs,
+      missingInputs,
+      lastUpdatedAt: getUpdated(activeKeys),
+    };
+  };
+
+  const fixedCostKeys: TrackedFinancialFieldKey[] = [
+    'var.laborExpenses',
+    'var.rentExpenses',
+    'var.utilitiesExpenses',
+    'var.transportationExpenses',
+    'var.monthlyMarketingBudget',
+  ];
+  const revenueOptKeys: TrackedFinancialFieldKey[] = [
+    'var.discountPct',
+    'var.productionCapacity',
+    'var.operationalEfficiencyPct',
+  ];
+  const varCostOptKeys: TrackedFinancialFieldKey[] = [
+    'var.supplierPriceChangePct',
+    'var.productionWastePct',
+  ];
+
+  const metricTraces: Record<TrackedMetricKey, MetricTraceRecord> = {
+    monthlyRevenue: buildTrace(
+      'monthlyRevenue',
+      monthlyRevenue,
+      canComputeRevenue,
+      REQUIRED_REVENUE_KEYS,
+      revenueOptKeys,
+      'EffectiveSellingPrice × EffectiveSalesVolume'
+    ),
+    totalMonthlyExpenses: buildTrace(
+      'totalMonthlyExpenses',
+      totalMonthlyExpenses,
+      canComputeFullProfitability,
+      [...REQUIRED_REVENUE_KEYS, 'var.unitRawMaterialCost', 'var.productionCapacity', ...fixedCostKeys],
+      [...revenueOptKeys, ...varCostOptKeys],
+      '(EffectiveSalesVolume × EffectiveUnitVariableCost) + TotalMonthlyFixedCosts'
+    ),
+    grossProfit: buildTrace(
+      'grossProfit',
+      grossProfit,
+      canComputeFullProfitability,
+      [...REQUIRED_REVENUE_KEYS, 'var.unitRawMaterialCost', 'var.productionCapacity'],
+      [...revenueOptKeys, ...varCostOptKeys],
+      'MonthlyRevenue − MonthlyVariableCost'
+    ),
+    operatingProfit: buildTrace(
+      'operatingProfit',
+      operatingProfit,
+      canComputeFullProfitability,
+      [...REQUIRED_REVENUE_KEYS, 'var.unitRawMaterialCost', 'var.productionCapacity', ...fixedCostKeys],
+      [...revenueOptKeys, ...varCostOptKeys],
+      'MonthlyRevenue − TotalMonthlyExpenses'
+    ),
+    applicableTaxes: buildTrace(
+      'applicableTaxes',
+      applicableTaxes,
+      canComputeFullProfitability,
+      REQUIRED_PROFITABILITY_KEYS,
+      [...revenueOptKeys, ...varCostOptKeys],
+      'max(0, OperatingProfit) × (TaxRatePct / 100)'
+    ),
+    netProfit: buildTrace(
+      'netProfit',
+      netProfit,
+      canComputeFullProfitability,
+      REQUIRED_PROFITABILITY_KEYS,
+      [...revenueOptKeys, ...varCostOptKeys],
+      'OperatingProfit − ApplicableTaxes'
+    ),
+    breakEvenUnits: buildTrace(
+      'breakEvenUnits',
+      breakEvenUnits,
+      canComputeFullProfitability && breakEvenUnits !== null,
+      ['var.sellingPrice', 'var.unitRawMaterialCost', ...fixedCostKeys],
+      ['var.discountPct', ...varCostOptKeys],
+      'ceil(TotalMonthlyFixedCosts / (EffectiveSellingPrice − EffectiveUnitVariableCost))'
+    ),
+    totalStartupCost: buildTrace(
+      'totalStartupCost',
+      totalStartupCost,
+      canComputeCapital,
+      REQUIRED_CAPITAL_KEYS,
+      [],
+      'Equipment + RawMaterials + SetupCosts + Operations + Marketing + EmergencyReserve'
+    ),
+    openingCash: buildTrace(
+      'openingCash',
+      openingCash,
+      canComputeCapital,
+      REQUIRED_CAPITAL_KEYS,
+      [],
+      'max(0, AvailableCapital − UpfrontOutlays)'
+    ),
+    roiAnnualPct: buildTrace(
+      'roiAnnualPct',
+      roiAnnualPct,
+      canComputeFullProfitability && canComputeCapital,
+      [...REQUIRED_PROFITABILITY_KEYS, ...REQUIRED_CAPITAL_KEYS],
+      [...revenueOptKeys, ...varCostOptKeys],
+      '((NetProfit × 12) / TotalStartupCost) × 100'
+    ),
+    overallRiskScore: buildTrace(
+      'overallRiskScore',
+      overallRiskScore,
+      canComputeFullProfitability,
+      REQUIRED_PROFITABILITY_KEYS,
+      ['availableCapital', 'cap.emergencyReserve', 'var.customerRetentionPct', ...revenueOptKeys],
+      'CompositeRiskScore(Financial, Supply, Operational, Demand, Market, Liquidity)'
+    ),
+  };
+
+  const missingFields = ALL_CORE_COMPLETENESS_KEYS.filter((k) => !isProvided(k));
+  const totalRequiredCount = ALL_CORE_COMPLETENESS_KEYS.length;
+  const providedRequiredCount = totalRequiredCount - missingFields.length;
+  const completionPct = Math.round((providedRequiredCount / totalRequiredCount) * 100);
+  const overallStatus: FinancialCompletenessReport['overallStatus'] =
+    providedRequiredCount === 0
+      ? 'empty'
+      : missingFields.length > 0
+        ? 'partial'
+        : 'complete';
+
+  const summary = provenance
+    ? summarizeProvenance(provenance)
+    : {
+        actualCount: 0,
+        confirmedAssumptionCount: totalRequiredCount,
+        unverifiedCount: 0,
+        missingCount: 0,
+        overallOrigin: 'assumed' as MetricOriginCategory,
+        coreProvidedCount: totalRequiredCount,
+        coreTotalCount: totalRequiredCount,
+        coreCompletionPct: 100,
+      };
+
+  const completeness: FinancialCompletenessReport = {
+    overallStatus,
+    dataOrigin:
+      missingFields.length > 0
+        ? 'incomplete'
+        : summary.overallOrigin,
+    providedRequiredCount,
+    totalRequiredCount,
+    completionPct,
+    actualFieldCount: summary.actualCount,
+    confirmedAssumptionCount: summary.confirmedAssumptionCount,
+    unverifiedAssumptionCount: summary.unverifiedCount,
+    missingFieldCount: missingFields.length,
+    missingFields,
+    canComputeRevenue,
+    canComputeUnitEconomics,
+    canComputeCapital,
+    canComputeFullProfitability,
+    canComputeProjections,
+    hasUnverifiedAssumptions: summary.unverifiedCount > 0,
+    metricTraces,
+  };
 
   return {
+    upfrontOutlays,
+    retainedCashReserves,
     totalStartupCost,
     remainingCapital,
+    unallocatedCapital,
     isOverBudget,
     capitalUtilizationPct,
     effectiveSellingPrice,
@@ -269,6 +766,7 @@ export function calculateFinancials(
     monthlyVariableCost,
     monthlyFixedCost,
     totalMonthlyExpenses,
+    totalMonthlyOutflows,
     monthlyRevenue,
     grossProfit,
     operatingProfit,
@@ -291,6 +789,7 @@ export function calculateFinancials(
     twentyFourMonthProjection,
     overallRiskScore,
     riskLevel,
+    completeness,
   };
 }
 
@@ -397,7 +896,8 @@ export function computeSensitivityAnalysis(
   availableCapital: number,
   capitalAllocation: CapitalAllocation,
   variables: OperatingVariables,
-  unitLabel: string
+  unitLabel: string,
+  provenance?: BusinessProvenanceMap
 ): SensitivityRow[] {
   const drivers: Array<{
     key: keyof OperatingVariables;
@@ -424,8 +924,18 @@ export function computeSensitivityAnalysis(
         [d.key]: Math.max(0, baseVal * (1 + d.pctDelta / 100)),
       };
 
-      const lowFin = calculateFinancials(availableCapital, capitalAllocation, lowVars);
-      const highFin = calculateFinancials(availableCapital, capitalAllocation, highVars);
+      const lowFin = calculateFinancials(
+        availableCapital,
+        capitalAllocation,
+        lowVars,
+        provenance
+      );
+      const highFin = calculateFinancials(
+        availableCapital,
+        capitalAllocation,
+        highVars,
+        provenance
+      );
 
       return {
         variableKey: d.key,
@@ -468,7 +978,8 @@ export function runMonteCarloSimulation(
   availableCapital: number,
   capitalAllocation: CapitalAllocation,
   variables: OperatingVariables,
-  config: MonteCarloConfig
+  config: MonteCarloConfig,
+  provenance?: BusinessProvenanceMap
 ): MonteCarloResult {
   const trials = clampRange(Math.round(config.trials), 50, 2000);
   const rng = createSeededRng(config.seed || 42);
@@ -507,14 +1018,19 @@ export function runMonteCarloSimulation(
     const trialVars: OperatingVariables = {
       ...variables,
       monthlySalesVolume: Math.max(0, sampledVolume),
-      unitRawMaterialCost: Math.max(0.5, sampledRawCost),
+      unitRawMaterialCost: Math.max(0, sampledRawCost),
       sellingPrice: Math.max(1, sampledPrice),
       rentExpenses: variables.rentExpenses * opFactor,
       utilitiesExpenses: variables.utilitiesExpenses * opFactor,
       laborExpenses: variables.laborExpenses * opFactor,
     };
 
-    const fin = calculateFinancials(availableCapital, capitalAllocation, trialVars);
+    const fin = calculateFinancials(
+      availableCapital,
+      capitalAllocation,
+      trialVars,
+      provenance
+    );
     profits.push(fin.netProfit);
     const month12 = fin.twelveMonthProjection[11]?.cashBalance ?? fin.endingMonth1Cash;
     cash12Ms.push(month12);
@@ -569,32 +1085,56 @@ export function deriveDynamicRiskMatrix(
   variables: OperatingVariables,
   financials: CalculatedFinancials
 ): RiskItem[] {
-  const marginRiskL = financials.profitMarginPct < 5 ? 4 : financials.profitMarginPct < 15 ? 3 : 2;
-  const marginRiskI = financials.netProfit < 0 ? 5 : 4;
+  if (!financials.completeness.canComputeFullProfitability) {
+    return [];
+  }
+  const prov = plan.dataProvenance;
+  const hasProv = Boolean(prov);
+  const custRetention =
+    hasProv && prov?.['var.customerRetentionPct']?.classification === 'missing'
+      ? 65
+      : clampRange(variables.customerRetentionPct, 0, 100);
+  const discPct =
+    hasProv && prov?.['var.discountPct']?.classification === 'missing'
+      ? 0
+      : clampRange(variables.discountPct, 0, 90);
+  const supChangePct =
+    hasProv && prov?.['var.supplierPriceChangePct']?.classification === 'missing'
+      ? 0
+      : variables.supplierPriceChangePct;
 
-  const supplyL = variables.supplierPriceChangePct > 10 ? 4 : 3;
-  const supplyI =
-    financials.monthlyVariableCost > financials.monthlyRevenue * 0.4 ? 4 : 3;
+  const dims = computeUnifiedRiskDimensions({
+    availableCapital: plan.availableCapital,
+    emergencyReserve: plan.capitalAllocation.emergencyReserve,
+    isOverBudget: financials.isOverBudget,
+    remainingCapital: financials.remainingCapital,
+    openingCash: financials.openingCash,
+    monthlyRevenue: financials.monthlyRevenue,
+    monthlyVariableCost: financials.monthlyVariableCost,
+    netProfit: financials.netProfit,
+    profitMarginPct: financials.profitMarginPct,
+    contributionMarginPerUnit: financials.contributionMarginPerUnit,
+    breakEvenUnits: financials.breakEvenUnits,
+    effectiveSalesVolume: financials.effectiveSalesVolume,
+    capacityUtilizationPct: financials.capacityUtilizationPct,
+    isCapacityConstrained: financials.isCapacityConstrained,
+    supplierPriceChangePct: supChangePct,
+    customerRetentionPct: custRetention,
+    discountPct: discPct,
+  });
 
-  const capL = financials.capacityUtilizationPct > 90 ? 4 : 2;
-  const capI = financials.isCapacityConstrained ? 4 : 3;
-
-  const reserveRatio =
-    plan.availableCapital > 0
-      ? plan.capitalAllocation.emergencyReserve / plan.availableCapital
-      : 0;
-  const liqL = financials.isOverBudget || reserveRatio < 0.08 ? 4 : 2;
-  const liqI = financials.remainingCapital < 2500 ? 5 : 3;
-
-  const demandL = variables.customerRetentionPct < 55 ? 4 : 3;
-  const demandI =
-    financials.breakEvenUnits !== null &&
-    financials.effectiveSalesVolume < financials.breakEvenUnits * 1.25
-      ? 4
-      : 3;
-
-  const marketL = variables.discountPct > 5 ? 4 : 3;
-  const marketI = 3;
+  const marginRiskL = dims.financial.likelihood;
+  const marginRiskI = dims.financial.impact;
+  const supplyL = dims.supply.likelihood;
+  const supplyI = dims.supply.impact;
+  const capL = dims.operational.likelihood;
+  const capI = dims.operational.impact;
+  const demandL = dims.demand.likelihood;
+  const demandI = dims.demand.impact;
+  const marketL = dims.market.likelihood;
+  const marketI = dims.market.impact;
+  const liqL = dims.liquidity.likelihood;
+  const liqI = dims.liquidity.impact;
 
   return [
     {
@@ -708,6 +1248,7 @@ export function scaleFinancialsForPeriod(
   variableCost: number;
   fixedCost: number;
   totalExpenses: number;
+  totalOutflows: number;
   grossProfit: number;
   operatingProfit: number;
   taxes: number;
@@ -723,6 +1264,7 @@ export function scaleFinancialsForPeriod(
     variableCost: financials.monthlyVariableCost * multiplier,
     fixedCost: financials.monthlyFixedCost * multiplier,
     totalExpenses: financials.totalMonthlyExpenses * multiplier,
+    totalOutflows: financials.totalMonthlyOutflows * multiplier,
     grossProfit: financials.grossProfit * multiplier,
     operatingProfit: financials.operatingProfit * multiplier,
     taxes: financials.applicableTaxes * multiplier,
@@ -730,23 +1272,144 @@ export function scaleFinancialsForPeriod(
   };
 }
 
-export function formatEGP(value: number, showSign = false): string {
-  const absFormatted = Math.round(Math.abs(value)).toLocaleString('en-US');
-  if (value < 0) return `-EGP ${absFormatted}`;
-  if (showSign && value > 0) return `+EGP ${absFormatted}`;
-  return `EGP ${absFormatted}`;
+export function isValidV2Plan(candidate: unknown): candidate is BusinessPlan {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return false;
+  }
+  const p = candidate as Partial<BusinessPlan>;
+  const vars = p.baselineVariables;
+  const alloc = p.capitalAllocation;
+  return (
+    typeof p.id === 'string' &&
+    p.id.trim().length > 0 &&
+    typeof p.name === 'string' &&
+    p.name.trim().length > 0 &&
+    typeof p.availableCapital === 'number' &&
+    Number.isFinite(p.availableCapital) &&
+    p.operationsMeta != null &&
+    typeof p.operationsMeta === 'object' &&
+    alloc != null &&
+    typeof alloc === 'object' &&
+    typeof alloc.equipment === 'number' &&
+    vars != null &&
+    typeof vars === 'object' &&
+    typeof vars.laborExpenses === 'number' &&
+    typeof vars.sellingPrice === 'number' &&
+    typeof vars.monthlySalesVolume === 'number' &&
+    typeof vars.productionCapacity === 'number'
+  );
 }
 
-export function formatEGPDecimal(value: number): string {
-  return `EGP ${value.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+export function sanitizeRestoredPlan(plan: BusinessPlan): BusinessPlan {
+  const dataProvenance = sanitizeBusinessProvenance(plan.dataProvenance, plan);
+  const hasField = (key: TrackedFinancialFieldKey): boolean =>
+    (dataProvenance[key]?.classification ?? 'missing') !== 'missing';
+
+  const availableCapital = hasField('availableCapital')
+    ? clampNonNegative(plan.availableCapital)
+    : 0;
+  const capitalAllocation: CapitalAllocation = {
+    equipment: hasField('cap.equipment') ? clampNonNegative(plan.capitalAllocation.equipment) : 0,
+    rawMaterials: hasField('cap.rawMaterials') ? clampNonNegative(plan.capitalAllocation.rawMaterials) : 0,
+    setupCosts: hasField('cap.setupCosts') ? clampNonNegative(plan.capitalAllocation.setupCosts) : 0,
+    operations: hasField('cap.operations') ? clampNonNegative(plan.capitalAllocation.operations) : 0,
+    marketing: hasField('cap.marketing') ? clampNonNegative(plan.capitalAllocation.marketing) : 0,
+    emergencyReserve: hasField('cap.emergencyReserve')
+      ? clampNonNegative(plan.capitalAllocation.emergencyReserve)
+      : 0,
+  };
+
+  const baselineVariables: OperatingVariables = {
+    ...plan.baselineVariables,
+    sellingPrice: hasField('var.sellingPrice') ? clampNonNegative(plan.baselineVariables.sellingPrice) : 0,
+    discountPct: hasField('var.discountPct') ? clampRange(plan.baselineVariables.discountPct, 0, 90) : 0,
+    monthlySalesVolume: hasField('var.monthlySalesVolume')
+      ? clampNonNegative(plan.baselineVariables.monthlySalesVolume)
+      : 0,
+    unitRawMaterialCost: hasField('var.unitRawMaterialCost')
+      ? clampNonNegative(plan.baselineVariables.unitRawMaterialCost)
+      : 0,
+    supplierPriceChangePct: hasField('var.supplierPriceChangePct')
+      ? clampRange(plan.baselineVariables.supplierPriceChangePct, -80, 300)
+      : 0,
+    laborExpenses: hasField('var.laborExpenses') ? clampNonNegative(plan.baselineVariables.laborExpenses) : 0,
+    rentExpenses: hasField('var.rentExpenses') ? clampNonNegative(plan.baselineVariables.rentExpenses) : 0,
+    utilitiesExpenses: hasField('var.utilitiesExpenses')
+      ? clampNonNegative(plan.baselineVariables.utilitiesExpenses)
+      : 0,
+    transportationExpenses: hasField('var.transportationExpenses')
+      ? clampNonNegative(plan.baselineVariables.transportationExpenses)
+      : 0,
+    monthlyMarketingBudget: hasField('var.monthlyMarketingBudget')
+      ? clampNonNegative(plan.baselineVariables.monthlyMarketingBudget)
+      : 0,
+    taxRatePct: hasField('var.taxRatePct') ? clampRange(plan.baselineVariables.taxRatePct, 0, 60) : 0,
+    productionCapacity: hasField('var.productionCapacity')
+      ? Math.max(1, clampNonNegative(plan.baselineVariables.productionCapacity))
+      : 0,
+    operationalEfficiencyPct: hasField('var.operationalEfficiencyPct')
+      ? clampRange(plan.baselineVariables.operationalEfficiencyPct, 20, 130)
+      : 0,
+    employeeCount: hasField('var.employeeCount')
+      ? Math.max(1, Math.round(clampNonNegative(plan.baselineVariables.employeeCount)))
+      : 0,
+    productionWastePct: hasField('var.productionWastePct')
+      ? clampRange(plan.baselineVariables.productionWastePct, 0, 60)
+      : 0,
+  };
+
+  const rawScenarios = Array.isArray(plan.savedScenarios) ? plan.savedScenarios : [];
+  const savedScenarios = rawScenarios
+    .filter((s) => s && typeof s === 'object' && s.variables != null)
+    .map((s) => ({
+      ...s,
+      financials: calculateFinancials(
+        availableCapital,
+        capitalAllocation,
+        s.variables,
+        dataProvenance,
+        { updatedAt: s.createdAt || plan.updatedAt, isHypotheticalDemo: plan.isHypotheticalDemo }
+      ),
+    }));
+
+  const provSummary = summarizeProvenance(dataProvenance);
+  if (savedScenarios.length === 0 && provSummary.coreProvidedCount > 0) {
+    savedScenarios.push({
+      id: `scen-base-${plan.id}`,
+      name: `Baseline — ${plan.name}`,
+      mode: 'baseline',
+      createdAt: plan.createdAt || new Date().toISOString(),
+      notes: 'Normalized baseline snapshot.',
+      variables: baselineVariables,
+      financials: calculateFinancials(
+        availableCapital,
+        capitalAllocation,
+        baselineVariables,
+        dataProvenance,
+        { updatedAt: plan.updatedAt, isHypotheticalDemo: plan.isHypotheticalDemo }
+      ),
+    });
+  }
+
+  return {
+    ...plan,
+    availableCapital,
+    capitalAllocation,
+    baselineVariables,
+    savedScenarios,
+    dataProvenance,
+  };
+}
+
+export function formatEGP(value: number, showSign = false): string {
+  return formatCurrency(value, { showSign, decimals: 0 });
+}
+
+export function formatEGPDecimal(value: number, showSign = false): string {
+  return formatCurrency(value, { showSign, decimals: 2 });
 }
 
 export function formatPercent(value: number, showSign = false): string {
-  const fixed = value.toFixed(1);
-  if (showSign && value > 0) return `+${fixed}%`;
-  return `${fixed}%`;
+  return formatPercentValue(value, showSign, 1);
 }
 

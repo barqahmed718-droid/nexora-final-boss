@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   BookOpen,
   Calendar,
@@ -6,7 +7,6 @@ import {
   Briefcase,
   CheckCircle2,
   Info,
-  ArrowRight,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
@@ -24,27 +24,35 @@ import {
 import { formatEGP, formatPercent } from '../../engine/financialEngine';
 import {
   Button,
+  DataOriginBadge,
+  DirectionalArrow,
+  IncompleteFinancialsCard,
   LedgerCard,
   SegmentedControl,
   StatusBadge,
+  UnverifiedReviewBanner,
+  VentureImage,
   type StatusTone,
 } from '../common/UiPrimitives';
+import { VENTURE_IMAGES } from '../../lib/ventureAssets';
+import {
+  formatInteger,
+  formatPercentValue,
+  getLocalizedPlanMeta,
+} from '../../i18n';
 
 interface GrowthHubViewProps {
   plan: BusinessPlan;
   financials: CalculatedFinancials;
   onNavigate: (section: NavSection) => void;
+  onConfirmAllAssumptions?: () => void;
+  onVerifyAllActual?: () => void;
 }
 
 type EduCategory = 'All' | SampleEducationalResource['category'];
-
-const EDU_CATEGORY_OPTIONS: ReadonlyArray<{ id: EduCategory; label: string }> = [
-  { id: 'All', label: 'All' },
-  { id: 'Unit Economics', label: 'Unit Economics' },
-  { id: 'Pricing', label: 'Pricing' },
-  { id: 'Operations', label: 'Operations' },
-  { id: 'Risk Control', label: 'Risk Control' },
-];
+type EduId = 'edu-1' | 'edu-2' | 'edu-3' | 'edu-4';
+type MentorId = 'mentor-1' | 'mentor-2';
+type IncubatorId = 'inc-1' | 'inc-2' | 'inc-3';
 
 function getInitials(name: string): string {
   const cleanName = name.replace(/\([^)]*\)/g, '').trim();
@@ -60,7 +68,10 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
   plan,
   financials,
   onNavigate,
+  onConfirmAllAssumptions,
+  onVerifyAllActual,
 }) => {
+  const { t } = useTranslation();
   const [eduCategory, setEduCategory] = useState<EduCategory>('All');
   const [expandedGuideId, setExpandedGuideId] = useState<string | null>(
     SAMPLE_EDUCATIONAL_RESOURCES[0].id
@@ -68,13 +79,27 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
   const [requestedMentorId, setRequestedMentorId] = useState<string | null>(null);
   const [joinedPrograms, setJoinedPrograms] = useState<string[]>([]);
 
+  const planMeta = getLocalizedPlanMeta(plan, t);
+
+  const eduCategoryOptions = useMemo<ReadonlyArray<{ id: EduCategory; label: string }>>(
+    () => [
+      { id: 'All', label: t('growth.eduAll') },
+      { id: 'Unit Economics', label: t('growth.eduCatUnitEcon') },
+      { id: 'Pricing', label: t('growth.eduCatPricing') },
+      { id: 'Operations', label: t('growth.eduCatOps') },
+      { id: 'Risk Control', label: t('growth.eduCatRisk') },
+    ],
+    [t]
+  );
+
   const filteredResources =
     eduCategory === 'All'
       ? SAMPLE_EDUCATIONAL_RESOURCES
       : SAMPLE_EDUCATIONAL_RESOURCES.filter((r) => r.category === eduCategory);
 
-  const marginTight = financials.profitMarginPct < 15;
-  const capacityHigh = financials.capacityUtilizationPct >= 85;
+  const canEvaluateGrowth = financials.completeness.canComputeFullProfitability;
+  const marginTight = canEvaluateGrowth && financials.profitMarginPct < 15;
+  const capacityHigh = canEvaluateGrowth && financials.capacityUtilizationPct >= 85;
 
   const growthRecommendations: Array<{
     rank: string;
@@ -86,72 +111,60 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
     target: NavSection;
   }> = [
     {
-      rank: 'Priority 01',
-      status: marginTight ? 'Action Needed' : 'Ready to Scale',
+      rank: t('growth.priority1'),
+      status: marginTight ? t('growth.statusActionNeeded') : t('growth.statusReadyScale'),
       tone: marginTight ? 'warning' : 'positive',
-      title: marginTight
-        ? 'Strengthen Unit Contribution Margin Before Scaling Marketing'
-        : 'Reinvest Margin Cushion Into Repeat-Customer Retention',
+      title: marginTight ? t('growth.move1TitleTight') : t('growth.move1TitleHealthy'),
       detail: marginTight
-        ? `Your simulated net margin is ${formatPercent(
-            financials.profitMarginPct
-          )}. Test a small bundle pricing increase or supplier bulk discount in the Digital Twin before expanding ad spend.`
-        : `At ${formatPercent(
-            financials.profitMarginPct
-          )} net margin, consider testing loyalty bundles or subscription retainers to stabilize monthly volume above ${
-            financials.breakEvenUnits ?? 0
-          } ${plan.unitLabel}s.`,
-      actionLabel: 'Test in Simulator',
+        ? t('growth.move1DetailTight', { margin: formatPercent(financials.profitMarginPct) })
+        : t('growth.move1DetailHealthy', {
+            margin: formatPercent(financials.profitMarginPct),
+            units: formatInteger(financials.breakEvenUnits ?? 0),
+            unit: planMeta.unitLabel,
+          }),
+      actionLabel: t('growth.move1Action'),
       target: 'simulator',
     },
     {
-      rank: 'Priority 02',
-      status: capacityHigh ? 'Near Ceiling' : 'Headroom Available',
+      rank: t('growth.priority2'),
+      status: capacityHigh ? t('growth.statusNearCeiling') : t('growth.statusHeadroom'),
       tone: capacityHigh ? 'warning' : 'analytical',
-      title: capacityHigh
-        ? 'Plan Phase-2 Capacity Expansion'
-        : 'Increase Utilization Without Raising Fixed Rent',
+      title: capacityHigh ? t('growth.move2TitleHigh') : t('growth.move2TitleLow'),
       detail: capacityHigh
-        ? `Utilization is at ${financials.capacityUtilizationPct.toFixed(
-            0
-          )}%. Evaluate equipment upgrades or off-peak pre-orders before capacity caps your revenue.`
-        : `Current volume uses ${financials.capacityUtilizationPct.toFixed(
-            0
-          )}% of capacity. Focus on local B2B partnerships or off-peak bundles to utilize idle capacity at near-zero extra fixed cost.`,
-      actionLabel: 'Review Financial Statements',
+        ? t('growth.move2DetailHigh', { util: financials.capacityUtilizationPct.toFixed(0) })
+        : t('growth.move2DetailLow', { util: financials.capacityUtilizationPct.toFixed(0) }),
+      actionLabel: t('growth.move2Action'),
       target: 'financials',
     },
     {
-      rank: 'Priority 03',
-      status: 'Planned Track',
+      rank: t('growth.priority3'),
+      status: t('growth.statusPlannedTrack'),
       tone: 'accent',
-      title: 'Explore B2B & Corporate Micro-Contracts',
-      detail: `For ${plan.name}, securing 2–3 recurring weekly neighborhood office orders can lock in baseline break-even revenue (${formatEGP(
-        financials.breakEvenRevenue ?? 0
-      )}/mo) earlier each month.`,
-      actionLabel: 'Ask AI Advisor',
+      title: t('growth.move3Title'),
+      detail: t('growth.move3Detail', {
+        name: planMeta.name,
+        rev: formatEGP(financials.breakEvenRevenue ?? 0),
+      }),
+      actionLabel: t('growth.move3Action'),
       target: 'advisor',
     },
   ];
 
   const bizDevOpportunities = [
     {
-      title: 'Recurring Office & Co-Working Bundles (Sample Opportunity)',
-      channel: 'B2B Local Contracts',
-      description:
-        'Offer discounted weekly batch deliveries to nearby offices or studios to smooth weekday demand.',
+      title: t('growth.bizDev1Title'),
+      channel: t('growth.bizDev1Channel'),
+      description: t('growth.bizDev1Desc'),
     },
     {
-      title: 'Loyalty Pass & Pre-Paid Credit Packs (Sample Opportunity)',
-      channel: 'Cashflow Acceleration',
-      description:
-        'Sell 10-unit pre-paid packs at a 7% discount to bring working capital forward without taking debt.',
+      title: t('growth.bizDev2Title'),
+      channel: t('growth.bizDev2Channel'),
+      description: t('growth.bizDev2Desc'),
     },
     {
-      title: 'Co-Branded Neighborhood Pop-Ups (Sample Opportunity)',
-      channel: 'Low-Cost Acquisition',
-      description:
-        'Partner with complementary local shops (bookstores, bakeries, gyms) for weekend cross-promotions.',
+      title: t('growth.bizDev3Title'),
+      channel: t('growth.bizDev3Channel'),
+      description: t('growth.bizDev3Desc'),
     },
   ];
 
@@ -166,37 +179,75 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
           <div className="space-y-1.5 min-w-0 max-w-2xl">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
               <span className="font-semibold text-[var(--color-analytical)]">
-                Strategic Execution
+                {t('growth.breadcrumb')}
               </span>
               <span>/</span>
-              <span className="truncate">{plan.name}</span>
+              <span className="truncate">{planMeta.name}</span>
+              <DataOriginBadge
+                origin={financials.completeness.dataOrigin}
+                isDemo={plan.isHypotheticalDemo}
+              />
             </div>
             <h1 className="nexora-page-title text-[var(--color-text-primary)]">
-              Growth & Business Development Hub
+              {t('growth.title')}
             </h1>
             <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
-              Model-driven priority moves alongside curated unit-economics playbooks, sample
-              advisory sessions, and incubator tracks for {plan.name}.
+              {t('growth.subtitle', { name: planMeta.name })}
             </p>
           </div>
           <StatusBadge tone="neutral" className="self-start lg:self-auto font-mono-num">
-            {engagedCount} active touchpoints
+            {t('common.units.touchpoints', { count: engagedCount })}
           </StatusBadge>
         </div>
 
-        <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] border-l-2 border-l-[var(--color-analytical)] bg-[var(--color-surface-secondary)] px-4 py-2.5 flex items-start gap-2.5 text-xs text-[var(--color-text-secondary)]">
+        <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] border-s-2 border-s-[var(--color-analytical)] bg-[var(--color-surface-secondary)] px-4 py-2.5 flex items-start gap-2.5 text-xs text-[var(--color-text-secondary)]">
           <Info className="h-4 w-4 text-[var(--color-analytical)] shrink-0 mt-0.5" />
-          <span>
-            Illustrative Sample Content: Mentors, incubators, and partnership tracks below are
-            prototype curriculum examples—not third-party endorsements.
-          </span>
+          <span>{t('growth.sampleDisclaimer')}</span>
         </div>
       </header>
 
+      <UnverifiedReviewBanner
+        completeness={financials.completeness}
+        isDemo={plan.isHypotheticalDemo}
+        onEditInBuilder={() => onNavigate('builder')}
+        onConfirmAllAssumptions={onConfirmAllAssumptions}
+        onVerifyAllActual={onVerifyAllActual}
+      />
+
+      {/* Scale Your Business Summit Hero Banner */}
+      <LedgerCard variant="elevated" className="overflow-hidden group relative">
+        <div className="relative min-h-[148px] sm:min-h-[172px] flex flex-col justify-end">
+          <VentureImage
+            src={VENTURE_IMAGES.growthSummit}
+            alt={t('growth.scaleBannerBadge')}
+            className="absolute inset-0 h-full w-full"
+            overlayClassName="ltr:bg-gradient-to-r rtl:bg-gradient-to-l from-[#14050B]/95 via-[#1C0710]/70 to-transparent"
+          />
+          <div className="relative z-10 p-5 sm:p-6 max-w-xl space-y-2">
+            <StatusBadge tone="accent">{t('growth.scaleBannerBadge')}</StatusBadge>
+            <h2 className="text-xl sm:text-2xl font-bold font-display text-white">
+              {t('growth.nextMovesTitle', { name: planMeta.name })}
+            </h2>
+            <p className="text-xs sm:text-sm text-[#EAD3DC] leading-relaxed">
+              {t('growth.scaleBannerSub')}
+            </p>
+          </div>
+        </div>
+      </LedgerCard>
+
       {/* Live Growth Readiness Indicators */}
+      {!canEvaluateGrowth ? (
+        <IncompleteFinancialsCard
+          missingFields={financials.completeness.missingFields}
+          providedCount={financials.completeness.providedRequiredCount}
+          totalCount={financials.completeness.totalRequiredCount}
+          onOpenBuilder={() => onNavigate('builder')}
+        />
+      ) : (
+        <>
       <LedgerCard variant="inset" className="p-4 sm:p-5 grid grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
         <div>
-          <p className="nexora-label">Net Margin Cushion</p>
+          <p className="nexora-label">{t('growth.marginCushion')}</p>
           <p
             className={`mt-1 text-base font-bold font-mono-num ${
               marginTight ? 'text-[var(--color-warning)]' : 'text-[var(--color-positive)]'
@@ -205,34 +256,34 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
             {formatPercent(financials.profitMarginPct)}
           </p>
           <p className="text-[11px] text-[var(--color-text-muted)]">
-            {marginTight ? 'Tight (<15% threshold)' : 'Healthy expansion buffer'}
+            {marginTight ? t('growth.marginTightDesc') : t('growth.marginHealthyDesc')}
           </p>
         </div>
         <div>
-          <p className="nexora-label">Capacity Utilization</p>
+          <p className="nexora-label">{t('growth.capacityUtil')}</p>
           <p className="mt-1 text-base font-bold font-mono-num text-[var(--color-text-primary)]">
-            {financials.capacityUtilizationPct.toFixed(0)}%
+            {formatPercentValue(financials.capacityUtilizationPct, false, 0)}
           </p>
           <p className="text-[11px] text-[var(--color-text-muted)]">
-            {capacityHigh ? 'Approaching throughput cap' : 'Spare volume available'}
+            {capacityHigh ? t('growth.capHighDesc') : t('growth.capSpareDesc')}
           </p>
         </div>
         <div>
-          <p className="nexora-label">Monthly Break-Even Target</p>
+          <p className="nexora-label">{t('growth.beTarget')}</p>
           <p className="mt-1 text-base font-bold font-mono-num text-[var(--color-analytical)]">
             {formatEGP(financials.breakEvenRevenue ?? 0)}
           </p>
           <p className="text-[11px] text-[var(--color-text-muted)]">
-            Baseline monthly floor
+            {t('growth.baselineFloor')}
           </p>
         </div>
         <div>
-          <p className="nexora-label">Bookmarked Tracks</p>
+          <p className="nexora-label">{t('growth.bookmarkedTracks')}</p>
           <p className="mt-1 text-base font-bold font-mono-num text-[var(--color-text-primary)]">
             {joinedPrograms.length} / {SAMPLE_INCUBATORS.length}
           </p>
           <p className="text-[11px] text-[var(--color-text-muted)]">
-            {requestedMentorId ? '1 sample session requested' : 'No sample session pending'}
+            {requestedMentorId ? t('growth.sessionRequested') : t('growth.sessionNone')}
           </p>
         </div>
       </LedgerCard>
@@ -241,15 +292,17 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
       <section className="space-y-3.5">
         <div className="flex items-center justify-between gap-2">
           <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-            Recommended Next Moves for {plan.name}
+            {t('growth.nextMovesTitle', { name: planMeta.name })}
           </h2>
-          <span className="text-xs text-[var(--color-text-muted)]">Ordered by model impact</span>
+          <span className="text-xs text-[var(--color-text-muted)]">
+            {t('growth.orderedByImpact')}
+          </span>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           {growthRecommendations.map((rec) => (
             <LedgerCard
-              key={rec.title}
+              key={rec.rank}
               className="p-5 flex flex-col justify-between gap-4 border-t-2 border-t-[var(--color-accent)]"
             >
               <div className="space-y-2.5">
@@ -274,13 +327,15 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
                   className="w-full justify-between"
                 >
                   <span>{rec.actionLabel}</span>
-                  <ArrowRight className="h-3.5 w-3.5 text-[var(--color-accent)]" />
+                  <DirectionalArrow className="h-3.5 w-3.5 text-[var(--color-accent)]" />
                 </Button>
               </div>
             </LedgerCard>
           ))}
         </div>
       </section>
+        </>
+      )}
 
       {/* Educational Resources */}
       <LedgerCard className="p-5 sm:p-6 space-y-5">
@@ -289,19 +344,19 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
             <BookOpen className="h-4 w-4 text-[var(--color-accent)] shrink-0" />
             <div>
               <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-                Educational Resources (Sample Curriculum)
+                {t('growth.eduTitle')}
               </h2>
               <p className="text-xs text-[var(--color-text-muted)]">
-                Expand any module to review actionable operating takeaways.
+                {t('growth.eduSub')}
               </p>
             </div>
           </div>
 
           <SegmentedControl
-            options={EDU_CATEGORY_OPTIONS}
+            options={eduCategoryOptions}
             value={eduCategory}
             onChange={setEduCategory}
-            ariaLabel="Filter educational modules by category"
+            ariaLabel={t('growth.eduFilterAria')}
             size="xs"
             variant="accent"
           />
@@ -310,6 +365,13 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {filteredResources.map((res) => {
             const isOpen = expandedGuideId === res.id;
+            const id = res.id as EduId;
+            const title = t(`common.demo.eduResources.${id}.title`);
+            const category = t(`common.demo.eduResources.${id}.category`);
+            const duration = t(`common.demo.eduResources.${id}.duration`);
+            const summary = t(`common.demo.eduResources.${id}.summary`);
+            const keyTakeaway = t(`common.demo.eduResources.${id}.keyTakeaway`);
+
             return (
               <div
                 key={res.id}
@@ -321,9 +383,9 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2">
-                    <StatusBadge tone="neutral">{res.category}</StatusBadge>
+                    <StatusBadge tone="neutral">{category}</StatusBadge>
                     <span className="font-mono-num text-[var(--color-text-muted)]">
-                      {res.duration}
+                      {duration}
                     </span>
                   </div>
                   <Button
@@ -333,7 +395,7 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
                     aria-expanded={isOpen}
                     className="min-h-[32px] px-2 text-[var(--color-accent)]"
                   >
-                    <span>{isOpen ? 'Hide Takeaway' : 'Read Takeaway'}</span>
+                    <span>{isOpen ? t('growth.hideTakeaway') : t('growth.readTakeaway')}</span>
                     {isOpen ? (
                       <ChevronUp className="h-3.5 w-3.5" />
                     ) : (
@@ -342,14 +404,14 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
                   </Button>
                 </div>
                 <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
-                  {res.title}
+                  {title}
                 </h3>
                 <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-                  {res.summary}
+                  {summary}
                 </p>
                 {isOpen && (
                   <div className="pt-2.5 mt-2 border-t border-[var(--color-border)] rounded-[var(--radius-sm)] bg-[var(--color-positive-subtle)] px-3 py-2 text-xs text-[var(--color-positive)] font-medium">
-                    Key Action: {res.keyTakeaway}
+                    {t('growth.keyActionPrefix')} {keyTakeaway}
                   </div>
                 )}
               </div>
@@ -365,17 +427,22 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
             <div className="flex items-center gap-2">
               <Calendar className="h-4 w-4 text-[var(--color-analytical)] shrink-0" />
               <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-                Expert Consultation Opportunities (Sample)
+                {t('growth.consultTitle')}
               </h2>
             </div>
             <StatusBadge tone={requestedMentorId ? 'positive' : 'neutral'}>
-              {requestedMentorId ? '1 Requested' : 'Available'}
+              {requestedMentorId ? t('growth.requestedCount') : t('growth.available')}
             </StatusBadge>
           </div>
 
           <div className="space-y-3.5">
             {SAMPLE_MENTORS.map((mentor) => {
               const requested = requestedMentorId === mentor.id;
+              const mid = mentor.id as MentorId;
+              const mName = t(`common.demo.mentors.${mid}.name`);
+              const mSpecialty = t(`common.demo.mentors.${mid}.specialty`);
+              const mAvail = t(`common.demo.mentors.${mid}.sampleAvailability`);
+              const mBio = t(`common.demo.mentors.${mid}.bio`);
               return (
                 <div
                   key={mentor.id}
@@ -390,26 +457,26 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
                   <div className="flex-1 min-w-0 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
-                        {mentor.name}
+                        {mName}
                       </h3>
                       {requested && (
                         <StatusBadge tone="positive">
                           <CheckCircle2 className="h-3 w-3" />
-                          <span>Requested</span>
+                          <span>{t('growth.requested')}</span>
                         </StatusBadge>
                       )}
                     </div>
                     <p className="text-xs font-medium text-[var(--color-analytical)]">
-                      {mentor.specialty} · {mentor.sampleAvailability}
+                      {mSpecialty} · {mAvail}
                     </p>
                     <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-                      {mentor.bio}
+                      {mBio}
                     </p>
                     <div className="pt-1.5">
                       {requested ? (
                         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-positive)]">
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>Sample consultation request logged for demo</span>
+                          <span>{t('growth.requestLogged')}</span>
                         </span>
                       ) : (
                         <Button
@@ -417,7 +484,7 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
                           size="sm"
                           onClick={() => setRequestedMentorId(mentor.id)}
                         >
-                          Request Sample Session
+                          {t('growth.requestSession')}
                         </Button>
                       )}
                     </div>
@@ -433,17 +500,23 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
             <div className="flex items-center gap-2">
               <Building2 className="h-4 w-4 text-[var(--color-accent)] shrink-0" />
               <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-                Incubators & Programs (Illustrative Samples)
+                {t('growth.incubatorsTitle')}
               </h2>
             </div>
             <StatusBadge tone={joinedPrograms.length > 0 ? 'positive' : 'neutral'}>
-              {joinedPrograms.length} Bookmarked
+              {t('growth.bookmarkedCount', { count: joinedPrograms.length })}
             </StatusBadge>
           </div>
 
           <div className="space-y-3.5">
             {SAMPLE_INCUBATORS.map((prog) => {
               const saved = joinedPrograms.includes(prog.id);
+              const iid = prog.id as IncubatorId;
+              const iName = t(`common.demo.incubators.${iid}.name`);
+              const iFocus = t(`common.demo.incubators.${iid}.focus`);
+              const iStage = t(`common.demo.incubators.${iid}.stage`);
+              const iFormat = t(`common.demo.incubators.${iid}.format`);
+              const iSupport = t(`common.demo.incubators.${iid}.sampleSupport`);
               return (
                 <div
                   key={prog.id}
@@ -452,14 +525,14 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
                     <div className="min-w-0">
                       <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
-                        {prog.name}
+                        {iName}
                       </h3>
                       <p className="text-xs text-[var(--color-text-muted)]">
-                        {prog.focus} · {prog.stage} · {prog.format}
+                        {iFocus} · {iStage} · {iFormat}
                       </p>
                     </div>
                     <Button
-                      variant={saved ? 'secondary' : 'secondary'}
+                      variant="secondary"
                       size="sm"
                       onClick={() =>
                         setJoinedPrograms((prev) =>
@@ -474,11 +547,11 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
                           : ''
                       }`}
                     >
-                      {saved ? 'Bookmarked' : 'Bookmark Sample'}
+                      {saved ? t('growth.bookmarked') : t('growth.bookmarkSample')}
                     </Button>
                   </div>
                   <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-                    {prog.sampleSupport}
+                    {iSupport}
                   </p>
                 </div>
               );
@@ -492,19 +565,19 @@ export const GrowthHubView: React.FC<GrowthHubViewProps> = ({
         <div className="flex items-center gap-2 pb-3 border-b border-[var(--color-border)]">
           <Briefcase className="h-4 w-4 text-[var(--color-positive)] shrink-0" />
           <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-            Business Development Opportunities (Sample Playbooks)
+            {t('growth.bizDevTitle')}
           </h2>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[var(--color-border)]">
+        <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x rtl:md:divide-x-reverse divide-[var(--color-border)]">
           {bizDevOpportunities.map((opp, idx) => (
             <div
               key={opp.title}
               className={`space-y-1.5 ${
                 idx === 0
-                  ? 'pb-4 md:pb-0 md:pr-5'
+                  ? 'pb-4 md:pb-0 md:pe-5'
                   : idx === 1
                     ? 'py-4 md:py-0 md:px-5'
-                    : 'pt-4 md:pt-0 md:pl-5'
+                    : 'pt-4 md:pt-0 md:ps-5'
               }`}
             >
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-analytical)]">

@@ -97,6 +97,8 @@ export async function handleAdvisor(
     const calculated = asRecord(body.calculatedFinancials);
     const baseline = asRecord(body.baselineFinancials);
     const scenarioLabel = sanitizeText(body.scenarioLabel, 100) || 'Active Scenario';
+    const isRiskOverridden = Boolean(body.isRiskOverridden);
+    const responseLanguage = body.language === 'ar' ? 'ar' : 'en';
     const risks = Array.isArray(body.riskItems) ? body.riskItems.slice(0, 6) : [];
     const savedScenarios = Array.isArray(activePlan.savedScenarios)
       ? activePlan.savedScenarios.slice(0, 5)
@@ -112,86 +114,127 @@ export async function handleAdvisor(
         })
       : [];
 
-    const systemInstruction = `
-You are the NEXORA AI Business Advisor. You interpret the user's Digital Twin financial model, historical scenarios, and risk profile.
+    const currency = sanitizeText(activePlan.currency, 8) || 'EGP';
+    const provSummary = asRecord(body.dataProvenanceSummary);
+    const completenessObj = asRecord(calculated.completeness);
+    const overallOrigin =
+      sanitizeText(provSummary.overallOrigin ?? completenessObj.dataOrigin, 32) || 'assumed';
+    const overallStatus =
+      sanitizeText(provSummary.overallStatus ?? completenessObj.overallStatus, 24) || 'complete';
+    const canComputeRev =
+      (provSummary.canComputeRevenue ?? completenessObj.canComputeRevenue) !== false;
+    const canComputeProfit =
+      (provSummary.canComputeFullProfitability ?? completenessObj.canComputeFullProfitability) !==
+      false;
+    const formatFieldList = (val: unknown) =>
+      Array.isArray(val) && val.length > 0
+        ? val.map((item) => sanitizeText(item, 40)).join(', ')
+        : 'None';
 
-STRICT GROUNDING RULES:
-1. NEVER invent financial numbers. Rely strictly on the exact calculated engine figures provided below.
-2. NEVER claim certainty about future market performance or make decisions on behalf of the user.
-3. EVERY response MUST follow this exact 5-part structure with clear headings:
+    const systemInstruction = `
+You are the NISTER AI Business Advisor. You interpret the user's Digital Twin financial model, historical scenarios, and risk profile.
+
+STRICT GROUNDING & DATA PROVENANCE RULES:
+1. NEVER invent financial numbers or fill in missing inputs. Rely strictly on the exact calculated engine figures provided below.
+2. RESPECT DATA PROVENANCE:
+   - Never describe Confirmed Assumptions, Unverified Assumptions, or Forecasts/Simulations as verified Actual business results.
+   - Explicitly warn the user whenever analysis depends on unverified assumptions or incomplete/missing inputs.
+   - If profitability or revenue metrics are marked Incomplete / Missing, do NOT issue confident profit, margin, or ROI recommendations—identify the missing inputs that materially block analysis instead.
+3. NEVER claim certainty about future market performance or make decisions on behalf of the user.
+4. EVERY response MUST follow this exact 5-part structure with clear headings:
    1. What happened
    2. The numerical evidence
    3. Possible explanations
    4. Potential alternatives
    5. Assumptions and limitations
+${
+  responseLanguage === 'ar'
+    ? `5. LANGUAGE REQUIREMENT: Write the ENTIRE advisory response in clear, professional Modern Standard Arabic suitable for executive financial planning, translating all 5 headings to Arabic (1. ماذا حدث، 2. الأدلة الرقمية، 3. التفسيرات المحتملة، 4. البدائل الممكنة، 5. الافتراضات والقيود) while keeping exact numeric figures accurate.\n`
+    : ''
+}
+
+DATA PROVENANCE & COMPLETENESS:
+- Overall Data Origin: ${overallOrigin}
+- Completeness Status: ${overallStatus} (Revenue Ready: ${canComputeRev ? 'Yes' : 'No'}, Full Profitability Ready: ${canComputeProfit ? 'Yes' : 'No'})
+- Actual Verified Inputs: ${formatFieldList(provSummary.actualFields)}
+- Confirmed Assumption Inputs: ${formatFieldList(provSummary.assumedFields)}
+- Unverified Migrated Inputs (Pending User Review): ${formatFieldList(provSummary.unverifiedFields)}
+- Missing / Not Provided Inputs: ${formatFieldList(provSummary.missingFields)}
 
 ACTIVE BUSINESS CONTEXT:
 - Business Name: ${sanitizeText(activePlan.name, 120)}
 - Industry / Type: ${sanitizeText(activePlan.industry, 80)} (${sanitizeText(activePlan.businessType, 30)})
 - Location: ${sanitizeText(activePlan.location, 120)}
+- Currency: ${currency}
 - Unit Label: ${sanitizeText(activePlan.unitLabel, 40) || 'unit'}
-- Hypothetical Demo Mode: ${activePlan.isHypotheticalDemo ? 'Yes (Nova Coffee Lab hypothetical figures)' : 'No (user model)'}
-- Available Starting Capital: EGP ${Number(activePlan.availableCapital || 0).toLocaleString('en-US')}
+- Hypothetical Demo Mode: ${activePlan.isHypotheticalDemo ? 'Yes (Nova Coffee Lab hypothetical figures — illustrative only)' : 'No (personal business workspace)'}
+- Available Starting Capital: ${currency} ${Number(activePlan.availableCapital || 0).toLocaleString('en-US')}
 - Active Scenario Mode: ${scenarioLabel}
 
 STARTUP CAPITAL ALLOCATION:
-- Equipment: EGP ${Number(capitalAllocation.equipment || 0).toLocaleString('en-US')}
-- Raw Materials: EGP ${Number(capitalAllocation.rawMaterials || 0).toLocaleString('en-US')}
-- Setup Costs: EGP ${Number(capitalAllocation.setupCosts || 0).toLocaleString('en-US')}
-- Operations Buffer: EGP ${Number(capitalAllocation.operations || 0).toLocaleString('en-US')}
-- Launch Marketing: EGP ${Number(capitalAllocation.marketing || 0).toLocaleString('en-US')}
-- Emergency Reserve: EGP ${Number(capitalAllocation.emergencyReserve || 0).toLocaleString('en-US')}
-- Total Startup Cost: EGP ${Number(calculated.totalStartupCost || 0).toLocaleString('en-US')}
-- Remaining Capital: EGP ${Number(calculated.remainingCapital || 0).toLocaleString('en-US')}
+- Equipment: ${currency} ${Number(capitalAllocation.equipment || 0).toLocaleString('en-US')}
+- Raw Materials: ${currency} ${Number(capitalAllocation.rawMaterials || 0).toLocaleString('en-US')}
+- Setup Costs: ${currency} ${Number(capitalAllocation.setupCosts || 0).toLocaleString('en-US')}
+- Operations Buffer (Retained Cash): ${currency} ${Number(capitalAllocation.operations || 0).toLocaleString('en-US')}
+- Launch Marketing: ${currency} ${Number(capitalAllocation.marketing || 0).toLocaleString('en-US')}
+- Emergency Reserve (Retained Cash): ${currency} ${Number(capitalAllocation.emergencyReserve || 0).toLocaleString('en-US')}
+- Upfront Capex & Launch Outlays: ${currency} ${Number(calculated.upfrontOutlays || 0).toLocaleString('en-US')}
+- Retained Liquid Reserves: ${currency} ${Number(calculated.retainedCashReserves || 0).toLocaleString('en-US')}
+- Total Allocated Startup Budget: ${currency} ${Number(calculated.totalStartupCost || 0).toLocaleString('en-US')}
+- Remaining Unallocated Capital: ${currency} ${Number(calculated.remainingCapital || 0).toLocaleString('en-US')}
 
 ACTIVE SIMULATION INPUTS:
-- Selling Price: EGP ${Number(activeVariables.sellingPrice || 0)} (Discount: ${Number(activeVariables.discountPct || 0)}%, Effective Price: EGP ${Number(calculated.effectiveSellingPrice || 0).toFixed(2)})
-- Unit Raw Material Cost: EGP ${Number(activeVariables.unitRawMaterialCost || 0)} (Supplier Change: ${Number(activeVariables.supplierPriceChangePct || 0)}%, Waste: ${Number(activeVariables.productionWastePct || 0)}%, Effective Unit Variable Cost: EGP ${Number(calculated.effectiveUnitVariableCost || 0).toFixed(2)})
+- Selling Price: ${currency} ${Number(activeVariables.sellingPrice || 0)} (Discount: ${Number(activeVariables.discountPct || 0)}%, Effective Price: ${currency} ${Number(calculated.effectiveSellingPrice || 0).toFixed(2)})
+- Unit Raw Material Cost: ${currency} ${Number(activeVariables.unitRawMaterialCost || 0)} (Supplier Change: ${Number(activeVariables.supplierPriceChangePct || 0)}%, Waste: ${Number(activeVariables.productionWastePct || 0)}%, Effective Unit Variable Cost: ${currency} ${Number(calculated.effectiveUnitVariableCost || 0).toFixed(2)})
 - Monthly Sales Volume: ${Number(activeVariables.monthlySalesVolume || 0)} units (Effective Volume: ${Number(calculated.effectiveSalesVolume || 0)}, Capacity: ${Number(calculated.effectiveCapacity || 0)})
-- Fixed Cost Breakdown: Labor EGP ${Number(activeVariables.laborExpenses || 0)}, Rent EGP ${Number(activeVariables.rentExpenses || 0)}, Utilities EGP ${Number(activeVariables.utilitiesExpenses || 0)}, Transport EGP ${Number(activeVariables.transportationExpenses || 0)}, Marketing EGP ${Number(activeVariables.monthlyMarketingBudget || 0)}
+- Fixed Cost Breakdown: Labor ${currency} ${Number(activeVariables.laborExpenses || 0)}, Rent ${currency} ${Number(activeVariables.rentExpenses || 0)}, Utilities ${currency} ${Number(activeVariables.utilitiesExpenses || 0)}, Transport ${currency} ${Number(activeVariables.transportationExpenses || 0)}, Marketing ${currency} ${Number(activeVariables.monthlyMarketingBudget || 0)}
 - Tax Rate: ${Number(activeVariables.taxRatePct || 0)}%
 
 CALCULATED ENGINE OUTPUTS (ACTIVE SIMULATION):
-- Monthly Revenue: EGP ${Math.round(Number(calculated.monthlyRevenue || 0)).toLocaleString('en-US')}
-- Monthly Variable Costs: EGP ${Math.round(Number(calculated.monthlyVariableCost || 0)).toLocaleString('en-US')}
-- Monthly Fixed Costs: EGP ${Math.round(Number(calculated.monthlyFixedCost || 0)).toLocaleString('en-US')}
-- Total Monthly Costs: EGP ${Math.round(Number(calculated.totalMonthlyExpenses || 0)).toLocaleString('en-US')}
-- Gross Profit: EGP ${Math.round(Number(calculated.grossProfit || 0)).toLocaleString('en-US')} (${Number(calculated.grossMarginPct || 0).toFixed(1)}%)
-- Operating Profit: EGP ${Math.round(Number(calculated.operatingProfit || 0)).toLocaleString('en-US')}
-- Applicable Taxes: EGP ${Math.round(Number(calculated.applicableTaxes || 0)).toLocaleString('en-US')}
-- Net Profit: EGP ${Math.round(Number(calculated.netProfit || 0)).toLocaleString('en-US')} (${Number(calculated.profitMarginPct || 0).toFixed(1)}%)
-- Contribution Margin / Unit: EGP ${Number(calculated.contributionMarginPerUnit || 0).toFixed(2)}
-- Break-Even Units: ${calculated.breakEvenUnits ?? 'Unviable'}
-- Opening Cash Balance: EGP ${Math.round(Number(calculated.openingCash || 0)).toLocaleString('en-US')}
-- Month-1 Ending Cash: EGP ${Math.round(Number(calculated.endingMonth1Cash || 0)).toLocaleString('en-US')}
-- Overall Risk Score: ${Number(calculated.overallRiskScore || 0)}/100 (${sanitizeText(calculated.riskLevel, 20)})
+- Monthly Revenue: ${canComputeRev ? `${currency} ${Math.round(Number(calculated.monthlyRevenue || 0)).toLocaleString('en-US')}` : 'Incomplete / Not Provided'}
+- Monthly Variable Costs (COGS): ${canComputeProfit ? `${currency} ${Math.round(Number(calculated.monthlyVariableCost || 0)).toLocaleString('en-US')}` : 'Incomplete / Not Provided'}
+- Monthly Fixed Costs (OpEx): ${canComputeProfit ? `${currency} ${Math.round(Number(calculated.monthlyFixedCost || 0)).toLocaleString('en-US')}` : 'Incomplete / Not Provided'}
+- Operating Costs Excl. Tax: ${canComputeProfit ? `${currency} ${Math.round(Number(calculated.totalMonthlyExpenses || 0)).toLocaleString('en-US')}` : 'Incomplete / Not Provided'}
+- Gross Profit: ${canComputeProfit ? `${currency} ${Math.round(Number(calculated.grossProfit || 0)).toLocaleString('en-US')} (${Number(calculated.grossMarginPct || 0).toFixed(1)}%)` : 'Incomplete / Not Provided'}
+- Operating Profit (EBIT): ${canComputeProfit ? `${currency} ${Math.round(Number(calculated.operatingProfit || 0)).toLocaleString('en-US')}` : 'Incomplete / Not Provided'}
+- Applicable Taxes: ${canComputeProfit ? `${currency} ${Math.round(Number(calculated.applicableTaxes || 0)).toLocaleString('en-US')}` : 'Incomplete / Not Provided'}
+- Total Monthly Outflows (Costs + Tax): ${canComputeProfit ? `${currency} ${Math.round(Number(calculated.totalMonthlyOutflows || (Number(calculated.totalMonthlyExpenses || 0) + Number(calculated.applicableTaxes || 0)))).toLocaleString('en-US')}` : 'Incomplete / Not Provided'}
+- Net Profit (After Tax): ${canComputeProfit ? `${currency} ${Math.round(Number(calculated.netProfit || 0)).toLocaleString('en-US')} (${Number(calculated.profitMarginPct || 0).toFixed(1)}%)` : 'Incomplete / Not Provided'}
+- Contribution Margin / Unit: ${canComputeProfit ? `${currency} ${Number(calculated.contributionMarginPerUnit || 0).toFixed(2)}` : 'Incomplete / Not Provided'}
+- Break-Even Units: ${canComputeProfit ? (calculated.breakEvenUnits ?? 'Unviable') : 'Incomplete / Not Provided'}
+- Opening Cash Balance: ${currency} ${Math.round(Number(calculated.openingCash || 0)).toLocaleString('en-US')}
+- Month-1 Ending Cash: ${canComputeProfit ? `${currency} ${Math.round(Number(calculated.endingMonth1Cash || 0)).toLocaleString('en-US')}` : 'Incomplete / Not Provided'}
+- Unified Composite Risk Score: ${canComputeProfit ? `${Number(calculated.overallRiskScore || 0)}/100 (${sanitizeText(calculated.riskLevel, 20)})${isRiskOverridden ? ' [Includes Manual LxI Override]' : ' [Engine-Derived]'}` : 'Incomplete / Paused'}
 
 BASELINE PLAN COMPARISON:
-- Baseline Revenue: EGP ${Math.round(Number(baseline.monthlyRevenue || 0)).toLocaleString('en-US')}
-- Baseline Total Costs: EGP ${Math.round(Number(baseline.totalMonthlyExpenses || 0)).toLocaleString('en-US')}
-- Baseline Net Profit: EGP ${Math.round(Number(baseline.netProfit || 0)).toLocaleString('en-US')} (${Number(baseline.profitMarginPct || 0).toFixed(1)}%)
-- Baseline Break-Even Units: ${baseline.breakEvenUnits ?? 'Unviable'}
+- Baseline Revenue: ${canComputeRev ? `${currency} ${Math.round(Number(baseline.monthlyRevenue || 0)).toLocaleString('en-US')}` : 'Incomplete'}
+- Baseline Operating Costs (Excl. Tax): ${canComputeProfit ? `${currency} ${Math.round(Number(baseline.totalMonthlyExpenses || 0)).toLocaleString('en-US')}` : 'Incomplete'}
+- Baseline Applicable Taxes: ${canComputeProfit ? `${currency} ${Math.round(Number(baseline.applicableTaxes || 0)).toLocaleString('en-US')}` : 'Incomplete'}
+- Baseline Total Outflows (Incl. Tax): ${canComputeProfit ? `${currency} ${Math.round(Number(baseline.totalMonthlyOutflows || (Number(baseline.totalMonthlyExpenses || 0) + Number(baseline.applicableTaxes || 0)))).toLocaleString('en-US')}` : 'Incomplete'}
+- Baseline Net Profit: ${canComputeProfit ? `${currency} ${Math.round(Number(baseline.netProfit || 0)).toLocaleString('en-US')} (${Number(baseline.profitMarginPct || 0).toFixed(1)}%)` : 'Incomplete'}
+- Baseline Break-Even Units: ${canComputeProfit ? (baseline.breakEvenUnits ?? 'Unviable') : 'Incomplete'}
+- Baseline Risk Score: ${canComputeProfit ? `${Number(baseline.overallRiskScore || 0)}/100` : 'Incomplete'}
 
 SAVED SCENARIOS SNAPSHOTS:
 ${savedScenarios
   .map((rawS: unknown) => {
     const s = asRecord(rawS);
     const fin = asRecord(s.financials);
-    return `- ${sanitizeText(s.name, 80)} (${sanitizeText(s.mode, 20)}): Revenue EGP ${Math.round(Number(fin.monthlyRevenue || 0))}, Net Profit EGP ${Math.round(Number(fin.netProfit || 0))}, Break-Even ${fin.breakEvenUnits ?? 'N/A'}`;
+    return `- ${sanitizeText(s.name, 80)} (${sanitizeText(s.mode, 20)}): Revenue ${currency} ${Math.round(Number(fin.monthlyRevenue || 0))}, Outflows ${currency} ${Math.round(Number(fin.totalMonthlyOutflows || 0))}, Net Profit ${currency} ${Math.round(Number(fin.netProfit || 0))}, Break-Even ${fin.breakEvenUnits ?? 'N/A'}`;
   })
   .join('\n')}
 
-TOP RISK CATEGORIES:
+TOP RISK CATEGORIES (unified matrix sum/150 = overall score):
 ${risks
   .map((rawR: unknown) => {
     const r = asRecord(rawR);
-    return `- ${sanitizeText(r.category, 40)} (${Number(r.score || 0)}/25): ${sanitizeText(r.title, 80)}`;
+    return `- ${sanitizeText(r.category, 40)} (L${Number(r.likelihood || 0)}xI${Number(r.impact || 0)} = ${Number(r.score || 0)}/25): ${sanitizeText(r.title, 80)}`;
   })
   .join('\n')}
 `;
 
     const conversationContext = history
-      .map((m) => `${m.role === 'user' ? 'Entrepreneur' : 'NEXORA Advisor'}: ${m.content}`)
+      .map((m) => `${m.role === 'user' ? 'Entrepreneur' : 'NISTER Advisor'}: ${m.content}`)
       .join('\n\n');
 
     const fullPrompt = conversationContext

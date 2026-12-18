@@ -1,48 +1,88 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { MotionConfig, motion } from 'motion/react';
 import type {
   ActivityLogItem,
   AdvisorMessage,
   BusinessPlan,
+  BusinessRuntimeState,
   FounderSettings,
   MarketConditions,
   MonteCarloConfig,
   NavSection,
+  NisterWorkspaceStore,
+  OnboardingDraft,
+  OnboardingState,
   OperatingVariables,
   OpportunitySuggestion,
   RiskItem,
   SavedReport,
   SavedScenario,
   ScenarioMode,
+  WorkspaceSlice,
 } from './types/nexora';
 import {
+  applyRiskMatrixToFinancials,
   applyScenarioPreset,
   calculateFinancials,
   deriveDynamicRiskMatrix,
   formatEGP,
   formatPercent,
 } from './engine/financialEngine';
+import { opportunityToDraft } from './utils/opportunityDraft';
 import {
   exportFinancialSummaryCSV,
   exportFinancialSummaryPDF,
 } from './utils/exportSummary';
 import {
-  createDemoCoffeeShopPlan,
   DEFAULT_MARKET_CONDITIONS,
   DEFAULT_MONTE_CARLO_CONFIG,
-  DEFAULT_SETTINGS,
-  INITIAL_ACTIVITY_LOG,
+  createDefaultPersonalSettings,
 } from './data/demoData';
+import {
+  cloneBusinessWithState,
+  createBusinessPlanFromSetup,
+  createBusinessRuntimeState,
+  createEmptyPersonalSlice,
+  createFreshDemoSlice,
+  createInitialOnboardingState,
+  loadInitialTheme,
+  saveThemePreference,
+  workspaceRepository,
+} from './services/workspaceRepository';
+import {
+  ALL_TRACKED_FIELD_KEYS,
+  confirmFieldsInProvenance,
+} from './services/provenance';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
+import { OnboardingFlow } from './components/onboarding/OnboardingFlow';
 import {
   ToastContainer,
   ViewLoadingSkeleton,
+  WorkspaceEmptyState,
   type ToastMessage,
 } from './components/common/UiPrimitives';
 import type { SimulatorTab } from './components/views/SimulatorView';
-import { setAndroidBackHandler, syncNativeTheme } from './lib/native';
+import { isNative, saveReportFile, setAndroidBackHandler, syncNativeTheme } from './lib/native';
+import {
+  changeAppLanguage,
+  formatTimeValue,
+  getCurrencyCode,
+  getLocalizedFounderProfile,
+  getLocalizedPlanMeta,
+  localizeRiskItem,
+  normalizeLanguage,
+  setFormatPreferences,
+  translateScenarioMode,
+  translateUnitLabel,
+} from './i18n';
+import {
+  buildCompactAdvisorPayload,
+  isRequestCancelledError,
+  postAdvisor,
+} from './lib/aiApi';
 
 const DashboardView = lazy(() =>
   import('./components/views/DashboardView').then((m) => ({ default: m.DashboardView }))
@@ -82,176 +122,146 @@ const GrowthHubView = lazy(() =>
 const SettingsView = lazy(() =>
   import('./components/views/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
-import {
-  buildCompactAdvisorPayload,
-  isRequestCancelledError,
-  postAdvisor,
-} from './lib/aiApi';
 
-const STORAGE_KEYS = {
-  plans: 'nexora_v2_plans',
-  activePlanId: 'nexora_v2_active_id',
-  settings: 'nexora_v2_settings',
-  theme: 'nexora_v2_theme',
-  reports: 'nexora_v2_reports',
-  activity: 'nexora_v2_activity',
-};
+const VALID_SECTIONS: ReadonlyArray<NavSection> = [
+  'overview',
+  'discover',
+  'businesses',
+  'builder',
+  'financials',
+  'simulator',
+  'market',
+  'risk',
+  'advisor',
+  'reports',
+  'growth',
+  'settings',
+];
 
-function isValidV2Plan(candidate: unknown): candidate is BusinessPlan {
-  if (!candidate || typeof candidate !== 'object') return false;
-  const p = candidate as BusinessPlan;
-  return (
-    typeof p.id === 'string' &&
-    typeof p.name === 'string' &&
-    p.operationsMeta != null &&
-    p.capitalAllocation != null &&
-    p.baselineVariables != null &&
-    typeof p.baselineVariables.laborExpenses === 'number'
-  );
-}
-
-function loadInitialPlans(): BusinessPlan[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.plans);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const valid = parsed.filter(isValidV2Plan);
-        if (valid.length > 0) return valid;
-      }
-    }
-  } catch {
-    // fallback to Nova Coffee Lab demo
+function resolveSectionFromPath(pathname: string): NavSection {
+  const segment = pathname.replace(/^\/+|\/+$/g, '').split('/')[0]?.toLowerCase() ?? '';
+  if (!segment || segment === 'index.html' || segment === 'overview') {
+    return 'overview';
   }
-  return [createDemoCoffeeShopPlan()];
+  return VALID_SECTIONS.includes(segment as NavSection)
+    ? (segment as NavSection)
+    : 'overview';
 }
 
-function loadInitialSettings(): FounderSettings {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.settings);
-    if (raw) {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return { ...DEFAULT_SETTINGS, ...(parsed as Partial<FounderSettings>) };
-      }
-    }
-  } catch {
-    // fallback
-  }
-  return DEFAULT_SETTINGS;
-}
-
-function loadInitialTheme(): 'dark' | 'light' {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.theme);
-    if (raw === 'light' || raw === 'dark') return raw;
-  } catch {
-    // fallback
-  }
-  return 'dark';
-}
-
-function loadInitialReports(): SavedReport[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.reports);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {
-    // fallback
-  }
-  return [];
-}
-
-function loadInitialActivity(): ActivityLogItem[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.activity);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch {
-    // fallback
-  }
-  return INITIAL_ACTIVITY_LOG;
-}
-
-function opportunityToDraft(
-  opp: OpportunitySuggestion,
-  capitalEGP: number,
-  settings: FounderSettings
-): Partial<BusinessPlan> {
-  const vars: OperatingVariables = {
-    sellingPrice: opp.revenueAssumptions.sellingPrice,
-    discountPct: 0,
-    avgTransactionValue: Math.round(opp.revenueAssumptions.sellingPrice * 1.15),
-    expectedCustomers: Math.round(opp.revenueAssumptions.monthlySalesVolume * 0.65),
-    monthlySalesVolume: opp.revenueAssumptions.monthlySalesVolume,
-    customerRetentionPct: 60,
-    demandGrowthRatePct: 2.5,
-    unitRawMaterialCost: opp.revenueAssumptions.unitRawMaterialCost,
-    supplierPriceChangePct: 0,
-    laborExpenses: opp.revenueAssumptions.laborExpenses,
-    rentExpenses: opp.revenueAssumptions.rentExpenses,
-    utilitiesExpenses: opp.revenueAssumptions.utilitiesExpenses,
-    transportationExpenses: opp.revenueAssumptions.transportationExpenses,
-    monthlyMarketingBudget: opp.revenueAssumptions.monthlyMarketingBudget,
-    taxRatePct: settings.defaultTaxRatePct,
-    productionCapacity: Math.max(
-      opp.revenueAssumptions.monthlySalesVolume,
-      opp.revenueAssumptions.productionCapacity
-    ),
-    operationalEfficiencyPct: 92,
-    employeeCount: opp.revenueAssumptions.laborExpenses > 8000 ? 3 : 2,
-    productionWastePct: 3,
-    inventoryBufferDays: 14,
-    adConversionRatePct: 3,
-    customerAcquisitionCost: 45,
-    digitalChannelSharePct: opp.businessType === 'Online' ? 95 : 55,
-  };
-
-  return {
-    name: opp.title,
-    industry: opp.sector,
-    sector: opp.sector,
-    businessType: opp.businessType,
-    location: `${settings.defaultCity}, ${settings.defaultCountry}`,
-    conceptSummary: opp.concept,
-    unitLabel: opp.unitLabel || 'unit',
-    availableCapital: capitalEGP,
-    operationsMeta: {
-      targetCustomer: `Local ${opp.businessType.toLowerCase()} customers in ${settings.defaultCity}`,
-      productsOrServices: opp.title,
-      supplierInfo: opp.requiredResources.join(', '),
-      operatingSchedule: 'Daily operating schedule',
-      distributionModel: `${opp.businessType} model`,
-      revenueStreams: opp.revenueAssumptions.rationale,
-    },
-    capitalAllocation: opp.costCategories,
-    baselineVariables: vars,
-  };
+function getPathForSection(section: NavSection): string {
+  return section === 'overview' ? '/' : `/${section}`;
 }
 
 export default function App() {
-  const [plans, setPlans] = useState<BusinessPlan[]>(loadInitialPlans);
-  const [activePlanId, setActivePlanId] = useState<string>(() => {
-    try {
-      const savedId = localStorage.getItem(STORAGE_KEYS.activePlanId);
-      if (savedId) return savedId;
-    } catch {
-      // fallback
-    }
-    return plans[0]?.id || 'demo-nova-coffee-lab';
-  });
-  const [settings, setSettings] = useState<FounderSettings>(loadInitialSettings);
+  const { t, i18n } = useTranslation();
+  const [store, setStore] = useState<NisterWorkspaceStore>(() => workspaceRepository.loadStore());
   const [theme, setTheme] = useState<'dark' | 'light'>(loadInitialTheme);
-  const [activeSection, setActiveSection] = useState<NavSection>('overview');
+  const [activeSection, setActiveSection] = useState<NavSection>(() =>
+    typeof window !== 'undefined' && !isNative()
+      ? resolveSectionFromPath(window.location.pathname)
+      : 'overview'
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [simulatorTab, setSimulatorTab] = useState<SimulatorTab>('controls');
+  const [builderDraft, setBuilderDraft] = useState<Partial<BusinessPlan> | null>(null);
+  const [advisorLoading, setAdvisorLoading] = useState(false);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [undoByPlanId, setUndoByPlanId] = useState<
+    Record<string, Array<{ variables: OperatingVariables; mode: ScenarioMode }>>
+  >({});
 
-  // Android hardware back: close the drawer, then go back to the overview,
-  // and only then let the system leave the app.
+  const isDemo = store.workspaceMode === 'demo';
+  const activeSlice: WorkspaceSlice = isDemo ? store.demo : store.personal;
+  const plans = activeSlice.plans;
+  const settings = activeSlice.settings;
+  const activityLog = activeSlice.activityLog;
+
+  const activePlan = useMemo<BusinessPlan | null>(() => {
+    if (plans.length === 0) return null;
+    if (activeSlice.activePlanId) {
+      const matched = plans.find((p) => p.id === activeSlice.activePlanId && !p.archived);
+      if (matched) return matched;
+      const matchedArchived = plans.find((p) => p.id === activeSlice.activePlanId);
+      if (matchedArchived) return matchedArchived;
+    }
+    return plans.find((p) => !p.archived) ?? null;
+  }, [plans, activeSlice.activePlanId]);
+
+  const activeRuntime = useMemo<BusinessRuntimeState | null>(() => {
+    if (!activePlan) return null;
+    return activeSlice.businessStates[activePlan.id] ?? createBusinessRuntimeState(activePlan);
+  }, [activePlan, activeSlice.businessStates]);
+
+  const simVariables = useMemo<OperatingVariables | null>(
+    () => (activeRuntime ? activeRuntime.simVariables : null),
+    [activeRuntime]
+  );
+  const scenarioMode: ScenarioMode = activeRuntime?.scenarioMode ?? 'baseline';
+  const monteCarloConfig: MonteCarloConfig =
+    activeRuntime?.monteCarloConfig ?? DEFAULT_MONTE_CARLO_CONFIG;
+  const marketConditions: MarketConditions =
+    activeRuntime?.marketConditions ?? DEFAULT_MARKET_CONDITIONS;
+  const riskOverrides = useMemo(
+    () => activeRuntime?.riskOverrides ?? {},
+    [activeRuntime?.riskOverrides]
+  );
+  const advisorMessages: AdvisorMessage[] = useMemo(
+    () => activeRuntime?.advisorMessages ?? [],
+    [activeRuntime?.advisorMessages]
+  );
+
+  const advisorMessagesRef = useRef<AdvisorMessage[]>(advisorMessages);
+  advisorMessagesRef.current = advisorMessages;
+  const advisorAbortRef = useRef<AbortController | null>(null);
+  const advisorInFlightRef = useRef(false);
+  const advisorSeqRef = useRef(0);
+
+  // Sync language, currency, number/date format preferences whenever settings/plan/lang change
+  useEffect(() => {
+    setFormatPreferences({
+      language: normalizeLanguage(i18n.language),
+      currency: activePlan?.currency ?? settings.preferredCurrency ?? 'EGP',
+      numberFormat: settings.numberFormat ?? 'standard',
+      dateFormat: settings.dateFormat ?? 'medium',
+    });
+  }, [
+    i18n.language,
+    activePlan?.currency,
+    settings.preferredCurrency,
+    settings.numberFormat,
+    settings.dateFormat,
+  ]);
+
+  // Persist unified multi-business store automatically
+  useEffect(() => {
+    workspaceRepository.saveStore(store);
+  }, [store]);
+
+  // Sync dark/light class, accent preset, meta theme-color, and Android status bar
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    const accent = settings.accentPreset ?? 'burgundy';
+    if (accent === 'burgundy') {
+      root.removeAttribute('data-accent');
+    } else {
+      root.setAttribute('data-accent', accent);
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'dark' ? '#090306' : '#FAF6F7');
+    }
+    void syncNativeTheme(theme);
+    saveThemePreference(theme);
+  }, [theme, settings.accentPreset]);
+
+  // Android hardware back handler
   useEffect(() => {
     setAndroidBackHandler(() => {
       if (mobileMenuOpen) {
@@ -266,93 +276,24 @@ export default function App() {
     });
     return () => setAndroidBackHandler(null);
   }, [mobileMenuOpen, activeSection]);
-  const [notificationsOpen, setNotificationsOpen] = useState(false);
 
-  const activePlan = useMemo(
-    () => plans.find((p) => p.id === activePlanId) ?? plans[0],
-    [plans, activePlanId]
-  );
-
-  // Simulator state & undo stack
-  const [simVariables, setSimVariables] = useState<OperatingVariables>(
-    () => ({ ...activePlan.baselineVariables })
-  );
-  const [undoStack, setUndoStack] = useState<
-    Array<{ variables: OperatingVariables; mode: ScenarioMode }>
-  >([]);
-  const [scenarioMode, setScenarioMode] = useState<ScenarioMode>('baseline');
-  const [simulatorTab, setSimulatorTab] = useState<SimulatorTab>('controls');
-  const [monteCarloConfig, setMonteCarloConfig] = useState<MonteCarloConfig>(
-    DEFAULT_MONTE_CARLO_CONFIG
-  );
-
-  // Market conditions & Risk overrides
-  const [marketConditions, setMarketConditions] = useState<MarketConditions>(
-    DEFAULT_MARKET_CONDITIONS
-  );
-  const [riskOverrides, setRiskOverrides] = useState<
-    Record<string, { likelihood: number; impact: number }>
-  >({});
-
-  // Business Builder draft state
-  const [builderDraft, setBuilderDraft] = useState<Partial<BusinessPlan> | null>(null);
-
-  // AI Advisor, Activity Log, Saved Reports, Toasts
-  const [advisorMessages, setAdvisorMessages] = useState<AdvisorMessage[]>([]);
-  const [advisorLoading, setAdvisorLoading] = useState(false);
-  const advisorMessagesRef = useRef<AdvisorMessage[]>(advisorMessages);
-  advisorMessagesRef.current = advisorMessages;
-  const advisorAbortRef = useRef<AbortController | null>(null);
-  const advisorInFlightRef = useRef(false);
-  const advisorSeqRef = useRef(0);
-  const [activityLog, setActivityLog] = useState<ActivityLogItem[]>(loadInitialActivity);
-  const [savedReports, setSavedReports] = useState<SavedReport[]>(loadInitialReports);
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
-
-  const pushToast = useCallback(
-    (tone: ToastMessage['tone'], title: string, detail?: string) => {
-      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, tone, title, detail }]);
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4200);
-    },
-    []
-  );
-
-  const logActivity = useCallback(
-    (type: ActivityLogItem['type'], title: string, detail: string) => {
-      const entry: ActivityLogItem = {
-        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        type,
-        title,
-        detail,
-        timestamp: new Date().toISOString(),
-      };
-      setActivityLog((prev) => [entry, ...prev].slice(0, 25));
-    },
-    []
-  );
-
-  // Sync dark/light class, browser theme-color, and native status bar
+  // Synchronize Web URL paths cleanly so deep links & browser refresh work across Cloudflare Pages SPA routes
   useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
+    if (typeof window === 'undefined' || isNative()) return;
+    const handlePopState = () => {
+      setActiveSection(resolveSectionFromPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || isNative() || !store.onboarding.completed) return;
+    const targetPath = getPathForSection(activeSection);
+    if (resolveSectionFromPath(window.location.pathname) !== activeSection) {
+      window.history.pushState({ section: activeSection }, '', targetPath);
     }
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#090B10' : '#F6F7F9');
-    }
-    void syncNativeTheme(theme);
-    try {
-      localStorage.setItem(STORAGE_KEYS.theme, theme);
-    } catch {
-      // ignore
-    }
-  }, [theme]);
+  }, [activeSection, store.onboarding.completed]);
 
   const cancelAdvisorRequest = useCallback(() => {
     advisorSeqRef.current += 1;
@@ -362,78 +303,332 @@ export default function App() {
     setAdvisorLoading(false);
   }, []);
 
-  // Reset simulation & chat when switching active plan
+  // Abort any in-flight AI stream when switching active business or workspace mode
   useEffect(() => {
     cancelAdvisorRequest();
-    setSimVariables({ ...activePlan.baselineVariables });
-    setUndoStack([]);
-    setScenarioMode('baseline');
-    setRiskOverrides({});
-    setAdvisorMessages([]);
-  }, [activePlan.id, cancelAdvisorRequest]);
+  }, [activePlan?.id, store.workspaceMode, cancelAdvisorRequest]);
 
-  // Persist workspace data
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.plans, JSON.stringify(plans));
-      localStorage.setItem(STORAGE_KEYS.activePlanId, activePlan.id);
-      localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
-      localStorage.setItem(STORAGE_KEYS.reports, JSON.stringify(savedReports));
-      localStorage.setItem(STORAGE_KEYS.activity, JSON.stringify(activityLog));
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [plans, activePlan.id, settings, savedReports, activityLog]);
-
-  const baselineFinancials = useMemo(
-    () =>
-      calculateFinancials(
-        activePlan.availableCapital,
-        activePlan.capitalAllocation,
-        activePlan.baselineVariables
-      ),
-    [activePlan]
+  const pushToast = useCallback(
+    (tone: ToastMessage['tone'], title: string, detail?: string) => {
+      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setToasts((prev) => [...prev.slice(-3), { id, tone, title, detail }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 4200);
+    },
+    []
   );
 
-  const simulatedFinancials = useMemo(
-    () =>
-      calculateFinancials(
-        activePlan.availableCapital,
-        activePlan.capitalAllocation,
-        simVariables
-      ),
-    [activePlan.availableCapital, activePlan.capitalAllocation, simVariables]
+  const updateActiveSlice = useCallback(
+    (updater: (prev: WorkspaceSlice) => WorkspaceSlice) => {
+      setStore((prevStore) => {
+        const key = prevStore.workspaceMode === 'demo' ? 'demo' : 'personal';
+        return {
+          ...prevStore,
+          [key]: updater(prevStore[key]),
+        };
+      });
+    },
+    []
   );
+
+  const updateActiveRuntimeState = useCallback(
+    (
+      planId: string,
+      updater: (prev: BusinessRuntimeState, plan: BusinessPlan) => BusinessRuntimeState
+    ) => {
+      updateActiveSlice((slice) => {
+        const plan = slice.plans.find((p) => p.id === planId);
+        if (!plan) return slice;
+        const current = slice.businessStates[planId] ?? createBusinessRuntimeState(plan);
+        return {
+          ...slice,
+          businessStates: {
+            ...slice.businessStates,
+            [planId]: {
+              ...updater(current, plan),
+              updatedAt: new Date().toISOString(),
+            },
+          },
+        };
+      });
+    },
+    [updateActiveSlice]
+  );
+
+  const logActivity = useCallback(
+    (
+      type: ActivityLogItem['type'],
+      title: string,
+      detail: string,
+      planId?: string
+    ) => {
+      const entry: ActivityLogItem = {
+        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        planId,
+        type,
+        title,
+        detail,
+        timestamp: new Date().toISOString(),
+      };
+      updateActiveSlice((slice) => ({
+        ...slice,
+        activityLog: [entry, ...slice.activityLog].slice(0, 25),
+      }));
+    },
+    [updateActiveSlice]
+  );
+
+  const setActivePlanId = useCallback(
+    (planId: string | null) => {
+      updateActiveSlice((slice) => ({
+        ...slice,
+        activePlanId: planId,
+      }));
+    },
+    [updateActiveSlice]
+  );
+
+  const setSettings = useCallback(
+    (next: FounderSettings) => {
+      updateActiveSlice((slice) => ({
+        ...slice,
+        settings: next,
+      }));
+    },
+    [updateActiveSlice]
+  );
+
+  const updateActivePlan = useCallback(
+    (updater: (prev: BusinessPlan) => BusinessPlan) => {
+      if (!activePlan) return;
+      const targetId = activePlan.id;
+      updateActiveSlice((slice) => {
+        const currentPlan = slice.plans.find((p) => p.id === targetId);
+        if (!currentPlan) return slice;
+        const updatedPlan = updater(currentPlan);
+        const currentRuntime =
+          slice.businessStates[targetId] ?? createBusinessRuntimeState(currentPlan);
+        const nextRuntime =
+          currentRuntime.scenarioMode === 'baseline'
+            ? { ...currentRuntime, simVariables: { ...updatedPlan.baselineVariables } }
+            : currentRuntime;
+        return {
+          ...slice,
+          plans: slice.plans.map((p) => (p.id === targetId ? updatedPlan : p)),
+          businessStates: {
+            ...slice.businessStates,
+            [targetId]: nextRuntime,
+          },
+        };
+      });
+    },
+    [activePlan, updateActiveSlice]
+  );
+
+  // Deterministic calculations strictly scoped to the active business
+  const baselineFinancials = useMemo(() => {
+    if (!activePlan) return null;
+    return calculateFinancials(
+      activePlan.availableCapital,
+      activePlan.capitalAllocation,
+      activePlan.baselineVariables,
+      activePlan.dataProvenance,
+      {
+        updatedAt: activePlan.updatedAt,
+        isHypotheticalDemo: activePlan.isHypotheticalDemo,
+      }
+    );
+  }, [activePlan]);
+
+  const baseSimulatedFinancials = useMemo(() => {
+    if (!activePlan || !simVariables) return null;
+    return calculateFinancials(
+      activePlan.availableCapital,
+      activePlan.capitalAllocation,
+      simVariables,
+      activePlan.dataProvenance,
+      {
+        updatedAt: activeRuntime?.updatedAt || activePlan.updatedAt,
+        isHypotheticalDemo: activePlan.isHypotheticalDemo,
+      }
+    );
+  }, [activePlan, simVariables, activeRuntime?.updatedAt]);
+
+  const hasRiskOverrides = Object.keys(riskOverrides).length > 0;
 
   const riskItems: RiskItem[] = useMemo(() => {
+    if (!activePlan || !simVariables || !baseSimulatedFinancials) return [];
     const baseRisks = deriveDynamicRiskMatrix(
       activePlan,
       simVariables,
-      simulatedFinancials
+      baseSimulatedFinancials
     );
     return baseRisks.map((item) => {
       const ov = riskOverrides[item.id];
-      if (!ov) return item;
-      return {
-        ...item,
-        likelihood: ov.likelihood,
-        impact: ov.impact,
-        score: ov.likelihood * ov.impact,
-      };
+      const overridden = ov
+        ? {
+            ...item,
+            likelihood: ov.likelihood,
+            impact: ov.impact,
+            score: ov.likelihood * ov.impact,
+          }
+        : item;
+      return localizeRiskItem(
+        overridden,
+        activePlan,
+        simVariables,
+        baseSimulatedFinancials,
+        t
+      );
     });
-  }, [activePlan, simVariables, simulatedFinancials, riskOverrides]);
+  }, [activePlan, simVariables, baseSimulatedFinancials, riskOverrides, t]);
 
-  const updateActivePlan = (updater: (prev: BusinessPlan) => BusinessPlan) => {
-    setPlans((prevPlans) =>
-      prevPlans.map((p) => {
-        if (p.id !== activePlan.id) return p;
-        const updated = updater(p);
-        if (scenarioMode === 'baseline') {
-          setSimVariables({ ...updated.baselineVariables });
-        }
-        return updated;
-      })
-    );
+  const simulatedFinancials = useMemo(() => {
+    if (!baseSimulatedFinancials) return null;
+    return applyRiskMatrixToFinancials(baseSimulatedFinancials, riskItems);
+  }, [baseSimulatedFinancials, riskItems]);
+
+  const activePlanReports = useMemo(() => {
+    if (!activePlan) return [];
+    return activeSlice.reports.filter((r) => r.planId === activePlan.id);
+  }, [activeSlice.reports, activePlan]);
+
+  // Onboarding handlers
+  const handleUpdateOnboardingState = (updater: (prev: OnboardingState) => OnboardingState) => {
+    setStore((prev) => ({
+      ...prev,
+      onboarding: updater(prev.onboarding),
+    }));
+  };
+
+  const handleCompleteOnboarding = (draft: OnboardingDraft) => {
+    const resolvedRole =
+      draft.founderRole === 'Other'
+        ? draft.customFounderRole.trim() || 'Founder'
+        : draft.founderRole;
+
+    const parsedTax =
+      draft.taxRatePct.trim() !== '' ? Number(draft.taxRatePct) : Number.NaN;
+    const hasTax = Number.isFinite(parsedTax) && parsedTax >= 0;
+    const taxRatePct = hasTax ? Math.min(45, Math.max(0, parsedTax)) : undefined;
+    const parsedCapital =
+      draft.availableCapital.trim() !== '' ? Number(draft.availableCapital) : Number.NaN;
+    const hasCapital = Number.isFinite(parsedCapital) && parsedCapital > 0;
+    const basePersonal = createDefaultPersonalSettings();
+
+    const personalSettings: FounderSettings = {
+      ...basePersonal,
+      founderName: draft.founderName.trim(),
+      founderRole: resolvedRole,
+      contactEmail: draft.contactEmail.trim(),
+      defaultCountry: draft.defaultCountry.trim(),
+      defaultCity: draft.defaultCity.trim(),
+      defaultTaxRatePct: taxRatePct ?? basePersonal.defaultTaxRatePct,
+      preferredCurrency: draft.preferredCurrency,
+      defaultProjectionPeriod: draft.defaultProjectionPeriod,
+      defaultStartingCapital: hasCapital ? parsedCapital : undefined,
+      defaultUnitLabel: draft.preferredUnit || 'unit',
+      workspaceName: draft.founderName.trim()
+        ? `${draft.founderName.trim()} — NISTER`
+        : basePersonal.workspaceName,
+    };
+
+    const wantsInitialBusiness =
+      (draft.businessIntent === 'existing' || draft.businessIntent === 'new') &&
+      Boolean(draft.businessName.trim());
+
+    let newPlans: BusinessPlan[] = [];
+    let newActiveId: string | null = null;
+    const newStates: Record<string, BusinessRuntimeState> = {};
+
+    if (wantsInitialBusiness) {
+      const created = createBusinessPlanFromSetup({
+        name: draft.businessName,
+        industry: draft.industry,
+        category: draft.businessCategory,
+        description: draft.businessDescription,
+        businessType: draft.businessType,
+        country: draft.businessCountry || draft.defaultCountry,
+        city: draft.businessCity || draft.defaultCity,
+        stage: draft.businessStage,
+        unitLabel: draft.preferredUnit || 'unit',
+        availableCapital: hasCapital ? parsedCapital : undefined,
+        capitalClassification: draft.capitalClassification ?? 'actual',
+        taxRatePct,
+        currency: draft.preferredCurrency,
+      });
+      newPlans = [created];
+      newActiveId = created.id;
+      newStates[created.id] = createBusinessRuntimeState(created);
+      personalSettings.defaultActiveBusinessId = created.id;
+    }
+
+    void changeAppLanguage(draft.preferredLanguage);
+    setFormatPreferences({
+      language: draft.preferredLanguage,
+      currency: draft.preferredCurrency,
+      numberFormat: personalSettings.numberFormat,
+      dateFormat: personalSettings.dateFormat,
+    });
+
+    setStore((prev) => ({
+      ...prev,
+      workspaceMode: 'personal',
+      onboarding: {
+        ...prev.onboarding,
+        completed: true,
+        currentStep: 5,
+        completedAt: new Date().toISOString(),
+        draft,
+      },
+      personal: {
+        settings: personalSettings,
+        plans: [...newPlans, ...prev.personal.plans],
+        activePlanId: newActiveId ?? prev.personal.activePlanId,
+        businessStates: { ...prev.personal.businessStates, ...newStates },
+        reports: prev.personal.reports,
+        activityLog: prev.personal.activityLog,
+      },
+    }));
+
+    setActiveSection(draft.businessIntent === 'exploring' ? 'discover' : 'overview');
+  };
+
+  // Demo Mode Isolation Switching
+  const handleEnterDemoWorkspace = () => {
+    cancelAdvisorRequest();
+    setBuilderDraft(null);
+    setStore((prev) => ({
+      ...prev,
+      workspaceMode: 'demo',
+      demo:
+        prev.demo.plans.length > 0
+          ? prev.demo
+          : createFreshDemoSlice(),
+    }));
+    setActiveSection('overview');
+    pushToast('info', t('common.appFeedback.enteredDemoTitle'));
+  };
+
+  const handleExitDemoWorkspace = () => {
+    cancelAdvisorRequest();
+    setBuilderDraft(null);
+    setStore((prev) => ({
+      ...prev,
+      workspaceMode: 'personal',
+    }));
+    setActiveSection('overview');
+    pushToast('success', t('common.appFeedback.exitedDemoTitle'));
+  };
+
+  const handleClearDemoData = () => {
+    cancelAdvisorRequest();
+    setStore((prev) => ({
+      ...prev,
+      demo: createFreshDemoSlice(),
+    }));
+    pushToast('info', t('common.appFeedback.demoClearedTitle'));
   };
 
   // Discover -> Add to Projects or Build in Wizard
@@ -441,7 +636,7 @@ export default function App() {
     opp: OpportunitySuggestion,
     capitalEGP: number
   ) => {
-    const draft = opportunityToDraft(opp, capitalEGP, settings);
+    const draft = opportunityToDraft(opp, capitalEGP, settings, t);
     const vars = draft.baselineVariables!;
     const alloc = draft.capitalAllocation!;
     const newId = `plan-${Date.now()}`;
@@ -449,177 +644,339 @@ export default function App() {
       id: newId,
       name: draft.name!,
       industry: draft.industry!,
+      category: draft.sector,
       sector: draft.sector!,
       businessType: draft.businessType!,
       location: draft.location!,
+      country: draft.country,
+      city: draft.city,
+      stage: draft.stage ?? 'Idea',
+      archived: false,
+      currency: settings.preferredCurrency ?? 'EGP',
       conceptSummary: draft.conceptSummary!,
       unitLabel: draft.unitLabel!,
       availableCapital: capitalEGP,
-      isHypotheticalDemo: false,
+      isHypotheticalDemo: isDemo,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       operationsMeta: draft.operationsMeta!,
       capitalAllocation: alloc,
       baselineVariables: vars,
+      dataProvenance: draft.dataProvenance,
       savedScenarios: [
         {
           id: `scen-base-${Date.now()}`,
-          name: `BASELINE — ${draft.name}`,
+          name: `${translateScenarioMode('baseline', t)} — ${draft.name}`,
           mode: 'baseline',
           createdAt: new Date().toISOString(),
-          notes: 'Generated from Opportunity Discovery assumptions.',
+          notes: t('common.appFeedback.generatedFromDiscoverNote'),
           variables: vars,
-          financials: calculateFinancials(capitalEGP, alloc, vars),
+          financials: calculateFinancials(
+            capitalEGP,
+            alloc,
+            vars,
+            draft.dataProvenance,
+            { isHypotheticalDemo: isDemo }
+          ),
         },
       ],
     };
-    setPlans((prev) => [newPlan, ...prev]);
-    setActivePlanId(newId);
+
+    const runtime = createBusinessRuntimeState(newPlan);
+    updateActiveSlice((slice) => ({
+      ...slice,
+      plans: [newPlan, ...slice.plans],
+      activePlanId: newId,
+      businessStates: {
+        ...slice.businessStates,
+        [newId]: runtime,
+      },
+    }));
+
     setActiveSection('businesses');
-    logActivity('discovery', `Added ${newPlan.name}`, `Capital: ${formatEGP(capitalEGP)}`);
-    pushToast('success', 'Added to My Businesses', `${newPlan.name} is now your active model.`);
+    logActivity(
+      'discovery',
+      t('common.appFeedback.addedActivityTitle', { name: newPlan.name }),
+      t('common.appFeedback.addedActivityDetail', { capital: formatEGP(capitalEGP) }),
+      newId
+    );
+    pushToast(
+      'success',
+      t('common.appFeedback.addedProjectTitle'),
+      t('common.appFeedback.addedProjectDetail', { name: newPlan.name })
+    );
   };
 
   const handleBuildOpportunityInWizard = (
     opp: OpportunitySuggestion,
     capitalEGP: number
   ) => {
-    setBuilderDraft(opportunityToDraft(opp, capitalEGP, settings));
+    setBuilderDraft(opportunityToDraft(opp, capitalEGP, settings, t));
     setActiveSection('builder');
-    pushToast('info', 'Loaded Into Business Builder', `Customize ${opp.title} step-by-step.`);
-  };
-
-  // Business Builder handlers
-  const handleSaveBuilderDraft = (plan: BusinessPlan) => {
-    setPlans((prev) => {
-      const exists = prev.some((p) => p.id === plan.id);
-      return exists ? prev.map((p) => (p.id === plan.id ? plan : p)) : [plan, ...prev];
-    });
-    setActivePlanId(plan.id);
-    logActivity('plan', `Saved Draft: ${plan.name}`, `${plan.industry} · ${plan.location}`);
-    pushToast('success', 'Business Draft Saved', `${plan.name} added to My Businesses.`);
-  };
-
-  const handleGenerateFromBuilder = (plan: BusinessPlan, launchSimulator: boolean) => {
-    setPlans((prev) => {
-      const exists = prev.some((p) => p.id === plan.id);
-      return exists ? prev.map((p) => (p.id === plan.id ? plan : p)) : [plan, ...prev];
-    });
-    setActivePlanId(plan.id);
-    setSimVariables({ ...plan.baselineVariables });
-    setScenarioMode('baseline');
-    setBuilderDraft(null);
-    setActiveSection(launchSimulator ? 'simulator' : 'overview');
-    logActivity('plan', `Generated Model: ${plan.name}`, `Capital: ${formatEGP(plan.availableCapital)}`);
     pushToast(
-      'success',
-      'Business Model Generated',
-      launchSimulator ? 'Digital Twin ready for simulation.' : 'Executive overview updated.'
+      'info',
+      t('common.appFeedback.builderLoadedTitle'),
+      t('common.appFeedback.builderLoadedDetail', { name: opp.title })
     );
   };
 
-  // Digital Twin Simulator handlers
-  const pushUndoState = (
-    snapshot: OperatingVariables,
-    mode: ScenarioMode = scenarioMode
-  ) => {
-    setUndoStack((prev) => [...prev.slice(-14), { variables: snapshot, mode }]);
+  // Business Builder handlers (create or edit existing business cleanly)
+  const upsertBusinessPlan = (plan: BusinessPlan, launchTarget?: 'simulator' | 'overview') => {
+    const cleanPlan: BusinessPlan = {
+      ...plan,
+      currency: plan.currency ?? settings.preferredCurrency ?? 'EGP',
+      isHypotheticalDemo: isDemo ? plan.isHypotheticalDemo : false,
+    };
+
+    updateActiveSlice((slice) => {
+      const exists = slice.plans.some((p) => p.id === cleanPlan.id);
+      const existingRuntime = slice.businessStates[cleanPlan.id];
+      const nextRuntime: BusinessRuntimeState = existingRuntime
+        ? {
+            ...existingRuntime,
+            simVariables:
+              existingRuntime.scenarioMode === 'baseline'
+                ? { ...cleanPlan.baselineVariables }
+                : existingRuntime.simVariables,
+            updatedAt: new Date().toISOString(),
+          }
+        : createBusinessRuntimeState(cleanPlan);
+
+      return {
+        ...slice,
+        plans: exists
+          ? slice.plans.map((p) => (p.id === cleanPlan.id ? cleanPlan : p))
+          : [cleanPlan, ...slice.plans],
+        activePlanId: cleanPlan.id,
+        businessStates: {
+          ...slice.businessStates,
+          [cleanPlan.id]: nextRuntime,
+        },
+      };
+    });
+
+    if (launchTarget) {
+      setBuilderDraft(null);
+      setActiveSection(launchTarget);
+    }
   };
 
-  const handleChangeSimVariable = (key: keyof OperatingVariables, value: number) => {
-    pushUndoState(simVariables, scenarioMode);
-    setScenarioMode('custom');
-    setSimVariables((prev) => ({
+  const handleSaveBuilderDraft = (plan: BusinessPlan) => {
+    upsertBusinessPlan(plan);
+    logActivity(
+      'plan',
+      t('common.appFeedback.draftSavedActivityTitle', { name: plan.name }),
+      `${plan.industry} · ${plan.location}`,
+      plan.id
+    );
+    pushToast(
+      'success',
+      t('common.appFeedback.draftSavedTitle'),
+      t('common.appFeedback.draftSavedDetail', { name: plan.name })
+    );
+  };
+
+  const handleGenerateFromBuilder = (plan: BusinessPlan, launchSimulator: boolean) => {
+    upsertBusinessPlan(plan, launchSimulator ? 'simulator' : 'overview');
+    if (launchSimulator) {
+      setSimulatorTab('controls');
+    }
+    logActivity(
+      'plan',
+      t('common.appFeedback.modelGeneratedActivityTitle', { name: plan.name }),
+      t('common.appFeedback.addedActivityDetail', {
+        capital: formatEGP(plan.availableCapital),
+      }),
+      plan.id
+    );
+    pushToast(
+      'success',
+      t('common.appFeedback.modelGeneratedTitle'),
+      launchSimulator
+        ? t('common.appFeedback.modelGeneratedSim')
+        : t('common.appFeedback.modelGeneratedOverview')
+    );
+  };
+
+  // Digital Twin Simulator handlers (per-business isolated!)
+  const pushUndoState = (
+    planId: string,
+    snapshot: OperatingVariables,
+    mode: ScenarioMode
+  ) => {
+    setUndoByPlanId((prev) => ({
       ...prev,
-      [key]: key === 'productionCapacity' || key === 'employeeCount'
+      [planId]: [...(prev[planId] ?? []).slice(-14), { variables: snapshot, mode }],
+    }));
+  };
+
+  const currentUndoStack = activePlan ? undoByPlanId[activePlan.id] ?? [] : [];
+
+  const handleChangeSimVariable = (key: keyof OperatingVariables, value: number) => {
+    if (!activePlan || !simVariables) return;
+    pushUndoState(activePlan.id, simVariables, scenarioMode);
+    const sanitizedVal =
+      key === 'productionCapacity' || key === 'employeeCount'
         ? Math.max(1, value)
-        : Math.max(0, value),
+        : Math.max(0, value);
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
+      ...prev,
+      scenarioMode: 'custom',
+      simVariables: {
+        ...prev.simVariables,
+        [key]: sanitizedVal,
+      },
     }));
   };
 
   const handleUndoSim = () => {
-    if (undoStack.length === 0) return;
-    const last = undoStack[undoStack.length - 1];
-    setUndoStack((prev) => prev.slice(0, -1));
-    setSimVariables(last.variables);
-    setScenarioMode(last.mode);
-    pushToast('info', 'Reverted Last Parameter Change');
+    if (!activePlan || currentUndoStack.length === 0) return;
+    const last = currentUndoStack[currentUndoStack.length - 1];
+    setUndoByPlanId((prev) => ({
+      ...prev,
+      [activePlan.id]: currentUndoStack.slice(0, -1),
+    }));
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
+      ...prev,
+      simVariables: last.variables,
+      scenarioMode: last.mode,
+    }));
+    pushToast('info', t('common.appFeedback.revertedTitle'));
   };
 
   const handleRunSimulation = () => {
+    if (!activePlan || !simulatedFinancials) return;
+    const localizedUnit = translateUnitLabel(activePlan.unitLabel, t);
+    const localizedMode = translateScenarioMode(scenarioMode, t);
+    const beLabel =
+      simulatedFinancials.breakEvenUnits !== null
+        ? `${simulatedFinancials.breakEvenUnits} ${localizedUnit}${t('common.units.perMonth')}`
+        : t('common.units.unviable');
     logActivity(
       'simulation',
-      `Ran ${scenarioMode.toUpperCase()} Simulation`,
-      `${activePlan.name}: Net Profit ${formatEGP(simulatedFinancials.netProfit, true)} (${formatPercent(
-        simulatedFinancials.profitMarginPct
-      )})`
+      t('common.appFeedback.simRunActivityTitle', { mode: localizedMode }),
+      t('common.appFeedback.simRunActivityDetail', {
+        name: activePlan.name,
+        profit: formatEGP(simulatedFinancials.netProfit, true),
+        margin: formatPercent(simulatedFinancials.profitMarginPct),
+      }),
+      activePlan.id
     );
     pushToast(
       'success',
-      'Simulation Recalculated',
-      `Net Profit: ${formatEGP(simulatedFinancials.netProfit, true)} · Break-Even: ${
-        simulatedFinancials.breakEvenUnits ?? 'Unviable'
-      } ${activePlan.unitLabel}s/mo`
+      t('common.appFeedback.simRecalcTitle'),
+      t('common.appFeedback.simRecalcDetail', {
+        profit: formatEGP(simulatedFinancials.netProfit, true),
+        breakEven: beLabel,
+      })
     );
   };
 
   const handleApplyPreset = (mode: Exclude<ScenarioMode, 'custom'>) => {
-    pushUndoState(simVariables);
+    if (!activePlan || !simVariables) return;
+    pushUndoState(activePlan.id, simVariables, scenarioMode);
     const nextVars = applyScenarioPreset(activePlan.baselineVariables, mode, settings);
     const nextFin = calculateFinancials(
       activePlan.availableCapital,
       activePlan.capitalAllocation,
-      nextVars
+      nextVars,
+      activePlan.dataProvenance,
+      { updatedAt: activePlan.updatedAt, isHypotheticalDemo: activePlan.isHypotheticalDemo }
     );
-    setScenarioMode(mode);
-    setSimVariables(nextVars);
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
+      ...prev,
+      scenarioMode: mode,
+      simVariables: nextVars,
+    }));
     logActivity(
       'simulation',
-      `Switched to ${mode.toUpperCase()} Scenario`,
-      `Net Profit: ${formatEGP(nextFin.netProfit, true)}`
+      t('common.appFeedback.switchedPresetActivityTitle', {
+        mode: translateScenarioMode(mode, t),
+      }),
+      `${t('simulator.netProfit')}: ${formatEGP(nextFin.netProfit, true)}`,
+      activePlan.id
     );
   };
 
   const handleApplyRawMaterialSpike20 = () => {
-    pushUndoState(simVariables);
+    if (!activePlan || !simVariables) return;
+    pushUndoState(activePlan.id, simVariables, scenarioMode);
     const spikedCost =
       Math.round(activePlan.baselineVariables.unitRawMaterialCost * 1.2 * 100) / 100;
     const nextVars = {
       ...activePlan.baselineVariables,
       unitRawMaterialCost: spikedCost,
     };
-    setScenarioMode('custom');
-    setSimVariables(nextVars);
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
+      ...prev,
+      scenarioMode: 'custom',
+      simVariables: nextVars,
+    }));
     setSimulatorTab('controls');
     setActiveSection('simulator');
     logActivity(
       'simulation',
-      'Applied +20% Raw Material Cost Stress',
-      `Unit raw cost raised to ${spikedCost.toFixed(2)} EGP`
+      t('common.appFeedback.rawStressActivityTitle'),
+      t('common.appFeedback.rawStressActivityDetail', {
+        cost: `${spikedCost.toFixed(2)} ${getCurrencyCode()}`,
+      }),
+      activePlan.id
     );
-    pushToast('warning', '+20% Raw Material Stress Applied', 'Review margin & break-even impact.');
+    pushToast(
+      'warning',
+      t('common.appFeedback.rawStressTitle'),
+      t('common.appFeedback.rawStressDetail')
+    );
   };
 
   const handleApplyDemandDrop15 = () => {
-    pushUndoState(simVariables);
-    const droppedVol = Math.max(10, Math.round(activePlan.baselineVariables.monthlySalesVolume * 0.85));
-    setScenarioMode('custom');
-    setSimVariables((prev) => ({
+    if (!activePlan || !simVariables) return;
+    pushUndoState(activePlan.id, simVariables, scenarioMode);
+    const droppedVol = Math.max(
+      10,
+      Math.round(activePlan.baselineVariables.monthlySalesVolume * 0.85)
+    );
+    const localizedUnit = translateUnitLabel(activePlan.unitLabel, t);
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
       ...prev,
-      monthlySalesVolume: droppedVol,
+      scenarioMode: 'custom',
+      simVariables: {
+        ...prev.simVariables,
+        monthlySalesVolume: droppedVol,
+      },
     }));
-    logActivity('simulation', 'Applied -15% Demand Drop', `Volume reduced to ${droppedVol} ${activePlan.unitLabel}s`);
-    pushToast('warning', '-15% Monthly Demand Applied', `Volume set to ${droppedVol} ${activePlan.unitLabel}s/mo.`);
+    logActivity(
+      'simulation',
+      t('common.appFeedback.demandDropActivityTitle'),
+      t('common.appFeedback.demandDropActivityDetail', {
+        volume: droppedVol,
+        unit: localizedUnit,
+      }),
+      activePlan.id
+    );
+    pushToast(
+      'warning',
+      t('common.appFeedback.demandDropTitle'),
+      t('common.appFeedback.demandDropDetail', {
+        volume: droppedVol,
+        unit: localizedUnit,
+      })
+    );
   };
 
   const handleResetBaseline = () => {
-    pushUndoState(simVariables);
-    setScenarioMode('baseline');
-    setSimVariables({ ...activePlan.baselineVariables });
-    pushToast('info', 'Reset to Baseline Plan');
+    if (!activePlan || !simVariables) return;
+    pushUndoState(activePlan.id, simVariables, scenarioMode);
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
+      ...prev,
+      scenarioMode: 'baseline',
+      simVariables: { ...activePlan.baselineVariables },
+    }));
+    pushToast('info', t('common.appFeedback.resetBaselineTitle'));
   };
 
   const handleSaveScenario = (name: string, notes: string) => {
+    if (!activePlan || !simVariables || !simulatedFinancials) return;
     const snapshot: SavedScenario = {
       id: `scen-${Date.now()}`,
       name,
@@ -634,25 +991,38 @@ export default function App() {
       updatedAt: new Date().toISOString(),
       savedScenarios: [snapshot, ...prev.savedScenarios],
     }));
-    logActivity('simulation', `Saved Scenario: ${name}`, `Net Profit: ${formatEGP(simulatedFinancials.netProfit, true)}`);
-    pushToast('success', 'Scenario Saved', `${name} added to Scenario Laboratory.`);
+    logActivity(
+      'simulation',
+      t('common.appFeedback.scenarioSavedActivityTitle', { name }),
+      `${t('simulator.netProfit')}: ${formatEGP(simulatedFinancials.netProfit, true)}`,
+      activePlan.id
+    );
+    pushToast(
+      'success',
+      t('common.appFeedback.scenarioSavedTitle'),
+      t('common.appFeedback.scenarioSavedDetail', { name })
+    );
   };
 
   const handleDuplicateActiveScenario = () => {
-    const label = `${scenarioMode.toUpperCase()} Copy (${new Date().toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-    })})`;
-    handleSaveScenario(label, 'Duplicated snapshot from active Digital Twin state.');
+    const label = t('common.appFeedback.dupScenarioName', {
+      mode: translateScenarioMode(scenarioMode, t),
+      time: formatTimeValue(new Date()),
+    });
+    handleSaveScenario(label, t('common.appFeedback.dupScenarioNote'));
   };
 
   const handleLoadScenario = (scenario: SavedScenario) => {
-    pushUndoState(simVariables);
-    setSimVariables({ ...scenario.variables });
-    setScenarioMode(scenario.mode);
+    if (!activePlan || !simVariables) return;
+    pushUndoState(activePlan.id, simVariables, scenarioMode);
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
+      ...prev,
+      simVariables: { ...scenario.variables },
+      scenarioMode: scenario.mode,
+    }));
     setSimulatorTab('controls');
     setActiveSection('simulator');
-    pushToast('info', `Loaded ${scenario.name}`);
+    pushToast('info', t('common.appFeedback.loadedScenarioTitle', { name: scenario.name }));
   };
 
   const handleDeleteScenario = (scenarioId: string) => {
@@ -660,31 +1030,87 @@ export default function App() {
       ...prev,
       savedScenarios: prev.savedScenarios.filter((s) => s.id !== scenarioId),
     }));
-    pushToast('info', 'Scenario Removed');
+    pushToast('info', t('common.appFeedback.removedScenarioTitle'));
+  };
+
+  const handleUpdateMonteCarloConfig = (cfg: MonteCarloConfig) => {
+    if (!activePlan) return;
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
+      ...prev,
+      monteCarloConfig: cfg,
+    }));
+  };
+
+  const handleUpdateMarketConditions = (next: MarketConditions) => {
+    if (!activePlan) return;
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
+      ...prev,
+      marketConditions: next,
+    }));
   };
 
   // Market Simulator -> Push to Digital Twin
   const handleApplyMarketToTwin = (shockedVars: OperatingVariables) => {
-    pushUndoState(simVariables);
-    setSimVariables(shockedVars);
-    setScenarioMode('custom');
+    if (!activePlan || !simVariables) return;
+    pushUndoState(activePlan.id, simVariables, scenarioMode);
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
+      ...prev,
+      simVariables: shockedVars,
+      scenarioMode: 'custom',
+    }));
     setSimulatorTab('controls');
     setActiveSection('simulator');
-    logActivity('simulation', 'Pushed Market Shock to Digital Twin', `${marketConditions.seasonality} · ${marketConditions.economicPressure} pressure`);
-    pushToast('success', 'Market Conditions Applied to Digital Twin');
+    logActivity(
+      'simulation',
+      t('common.appFeedback.marketAppliedActivityTitle'),
+      t('common.appFeedback.marketAppliedActivityDetail', {
+        seasonality: t(`common.enums.seasonality.${marketConditions.seasonality}`),
+        pressure: t(`common.enums.economicPressure.${marketConditions.economicPressure}`),
+      }),
+      activePlan.id
+    );
+    pushToast('success', t('common.appFeedback.marketAppliedTitle'));
   };
 
-  // Risk Overrides
+  // Risk Overrides (per-business!)
   const handleOverrideRiskScore = (riskId: string, likelihood: number, impact: number) => {
-    setRiskOverrides((prev) => ({ ...prev, [riskId]: { likelihood, impact } }));
-    logActivity('risk', 'Adjusted Risk Matrix Weighting', `Updated likelihood/impact score (${likelihood}×${impact})`);
+    if (!activePlan) return;
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
+      ...prev,
+      riskOverrides: { ...prev.riskOverrides, [riskId]: { likelihood, impact } },
+    }));
+    logActivity(
+      'risk',
+      t('common.appFeedback.riskAdjustedActivityTitle'),
+      t('common.appFeedback.riskAdjustedActivityDetail', { likelihood, impact }),
+      activePlan.id
+    );
   };
 
-  // AI Advisor
+  const handleResetRiskOverrides = () => {
+    if (!activePlan) return;
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
+      ...prev,
+      riskOverrides: {},
+    }));
+    pushToast('info', t('common.appFeedback.riskResetTitle'));
+  };
+
+  // AI Advisor (strictly scoped to activePlan!)
   const sendAdvisorQuestion = async (question: string) => {
     const trimmed = question.trim();
-    if (!trimmed || advisorInFlightRef.current) return;
+    if (
+      !trimmed ||
+      advisorInFlightRef.current ||
+      !activePlan ||
+      !simVariables ||
+      !simulatedFinancials ||
+      !baselineFinancials
+    ) {
+      return;
+    }
 
+    const targetPlanId = activePlan.id;
     const seq = ++advisorSeqRef.current;
     const controller = new AbortController();
     advisorAbortRef.current?.abort();
@@ -702,7 +1128,10 @@ export default function App() {
       content: trimmed,
       timestamp: new Date().toISOString(),
     };
-    setAdvisorMessages((prev) => [...prev, userMsg]);
+    updateActiveRuntimeState(targetPlanId, (prev) => ({
+      ...prev,
+      advisorMessages: [...prev.advisorMessages, userMsg],
+    }));
     setAdvisorLoading(true);
 
     try {
@@ -715,6 +1144,8 @@ export default function App() {
         baselineFinancials,
         scenarioLabel: scenarioMode,
         riskItems,
+        marketConditions,
+        isRiskOverridden: hasRiskOverrides,
       });
       const data = await postAdvisor(payload, { signal: controller.signal });
       if (seq !== advisorSeqRef.current) return;
@@ -725,7 +1156,10 @@ export default function App() {
         content: data.reply,
         timestamp: data.timestamp || new Date().toISOString(),
       };
-      setAdvisorMessages((prev) => [...prev, assistantMsg]);
+      updateActiveRuntimeState(targetPlanId, (prev) => ({
+        ...prev,
+        advisorMessages: [...prev.advisorMessages, assistantMsg],
+      }));
     } catch (err: unknown) {
       if (seq !== advisorSeqRef.current || isRequestCancelledError(err)) {
         return;
@@ -734,11 +1168,16 @@ export default function App() {
         id: `msg-e-${Date.now()}`,
         role: 'assistant',
         content:
-          err instanceof Error ? err.message : 'Unable to reach AI Advisor right now.',
+          err instanceof Error
+            ? err.message
+            : t('common.appFeedback.advisorFallbackError'),
         timestamp: new Date().toISOString(),
         error: true,
       };
-      setAdvisorMessages((prev) => [...prev, errMsg]);
+      updateActiveRuntimeState(targetPlanId, (prev) => ({
+        ...prev,
+        advisorMessages: [...prev.advisorMessages, errMsg],
+      }));
     } finally {
       if (seq === advisorSeqRef.current) {
         advisorAbortRef.current = null;
@@ -755,31 +1194,65 @@ export default function App() {
     }
   };
 
+  const handleClearAdvisorChat = () => {
+    cancelAdvisorRequest();
+    if (!activePlan) return;
+    updateActiveRuntimeState(activePlan.id, (prev) => ({
+      ...prev,
+      advisorMessages: [],
+    }));
+  };
+
   // Reports & Exports
   const handleGenerateReport = (recommendations: string[]) => {
+    if (!activePlan || !simulatedFinancials) return;
+    const localizedMode = translateScenarioMode(scenarioMode, t);
     const report: SavedReport = {
       id: `rep-${Date.now()}`,
       planId: activePlan.id,
       planName: activePlan.name,
       scenarioMode,
+      provenanceOrigin: simulatedFinancials.completeness.dataOrigin,
+      incompleteMetrics: !simulatedFinancials.completeness.canComputeFullProfitability,
       createdAt: new Date().toISOString(),
-      executiveSummary: `${activePlan.name} (${scenarioMode.toUpperCase()}) projects ${formatEGP(
-        simulatedFinancials.monthlyRevenue
-      )} revenue and ${formatEGP(simulatedFinancials.netProfit, true)} net profit (${formatPercent(
-        simulatedFinancials.profitMarginPct
-      )} margin), with risk score ${simulatedFinancials.overallRiskScore}/100.`,
+      executiveSummary: simulatedFinancials.completeness.canComputeFullProfitability
+        ? t('common.appFeedback.generatedReportSummary', {
+            name: activePlan.name,
+            mode: localizedMode,
+            revenue: formatEGP(simulatedFinancials.monthlyRevenue),
+            profit: formatEGP(simulatedFinancials.netProfit, true),
+            margin: formatPercent(simulatedFinancials.profitMarginPct),
+            risk: simulatedFinancials.overallRiskScore,
+          })
+        : t('common.provenance.incompleteTitle'),
       recommendations,
       netProfit: simulatedFinancials.netProfit,
       revenue: simulatedFinancials.monthlyRevenue,
       breakEvenUnits: simulatedFinancials.breakEvenUnits,
       riskScore: simulatedFinancials.overallRiskScore,
     };
-    setSavedReports((prev) => [report, ...prev]);
-    logActivity('report', `Generated Executive Report`, `${activePlan.name} (${scenarioMode.toUpperCase()})`);
-    pushToast('success', 'Executive Report Generated', 'Saved to Reports & Insights archive.');
+    updateActiveSlice((slice) => ({
+      ...slice,
+      reports: [report, ...slice.reports],
+    }));
+    logActivity(
+      'report',
+      t('common.appFeedback.reportGeneratedActivityTitle'),
+      t('common.appFeedback.reportGeneratedActivityDetail', {
+        name: activePlan.name,
+        mode: localizedMode,
+      }),
+      activePlan.id
+    );
+    pushToast(
+      'success',
+      t('common.appFeedback.reportGeneratedTitle'),
+      t('common.appFeedback.reportGeneratedDetail')
+    );
   };
 
   const handleExportActivePDF = (recommendations?: string[]) => {
+    if (!activePlan || !baselineFinancials || !simVariables || !simulatedFinancials) return;
     void exportFinancialSummaryPDF({
       plan: activePlan,
       baselineFinancials,
@@ -790,15 +1263,23 @@ export default function App() {
       recommendations,
     })
       .then(() => {
-        pushToast('success', 'PDF Export Started', `${activePlan.name} executive report downloaded.`);
+        pushToast(
+          'success',
+          t('common.appFeedback.pdfExportStarted'),
+          t('common.appFeedback.pdfExportDetail', { name: activePlan.name })
+        );
       })
       .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : 'Unable to export PDF report.';
-        pushToast('warning', 'PDF Export Failed', message);
+        const message =
+          error instanceof Error
+            ? error.message
+            : t('common.appFeedback.pdfExportFailedFallback');
+        pushToast('warning', t('common.appFeedback.pdfExportFailed'), message);
       });
   };
 
   const handleExportActiveCSV = (recommendations?: string[]) => {
+    if (!activePlan || !baselineFinancials || !simVariables || !simulatedFinancials) return;
     exportFinancialSummaryCSV({
       plan: activePlan,
       baselineFinancials,
@@ -808,114 +1289,282 @@ export default function App() {
       riskItems,
       recommendations,
     });
-    pushToast('success', 'CSV Export Started', `${activePlan.name} financial dataset downloaded.`);
+    pushToast(
+      'success',
+      t('common.appFeedback.csvExportStarted'),
+      t('common.appFeedback.csvExportDetail', { name: activePlan.name })
+    );
+  };
+
+  const handleConfirmActivePlanProvenance = (
+    targetClassification: 'actual' | 'confirmed_assumption'
+  ) => {
+    if (!activePlan) return;
+    const now = new Date().toISOString();
+    const updatedProv = confirmFieldsInProvenance(
+      activePlan.dataProvenance,
+      ALL_TRACKED_FIELD_KEYS,
+      targetClassification,
+      now
+    );
+    updateActivePlan((prev) => ({
+      ...prev,
+      updatedAt: now,
+      dataProvenance: updatedProv,
+      savedScenarios: prev.savedScenarios.map((s) => ({
+        ...s,
+        financials: calculateFinancials(
+          prev.availableCapital,
+          prev.capitalAllocation,
+          s.variables,
+          updatedProv,
+          { updatedAt: now, isHypotheticalDemo: prev.isHypotheticalDemo }
+        ),
+      })),
+    }));
+    logActivity(
+      'plan',
+      targetClassification === 'actual'
+        ? t('common.provenance.verifyAllActual')
+        : t('common.provenance.confirmAllAssumptions'),
+      activePlan.name,
+      activePlan.id
+    );
+    pushToast(
+      'success',
+      targetClassification === 'actual'
+        ? t('common.provenance.verifyAllActual')
+        : t('common.provenance.confirmAllAssumptions'),
+      activePlan.name
+    );
   };
 
   const handleExportPlanPDF = (targetPlan: BusinessPlan) => {
-    const isCurrent = targetPlan.id === activePlan.id;
+    const isCurrent = targetPlan.id === activePlan?.id;
     const baseFin = calculateFinancials(
       targetPlan.availableCapital,
       targetPlan.capitalAllocation,
-      targetPlan.baselineVariables
+      targetPlan.baselineVariables,
+      targetPlan.dataProvenance,
+      { updatedAt: targetPlan.updatedAt, isHypotheticalDemo: targetPlan.isHypotheticalDemo }
     );
     void exportFinancialSummaryPDF({
       plan: targetPlan,
       baselineFinancials: baseFin,
-      simulatedVariables: isCurrent ? simVariables : targetPlan.baselineVariables,
-      simulatedFinancials: isCurrent ? simulatedFinancials : baseFin,
+      simulatedVariables:
+        isCurrent && simVariables ? simVariables : targetPlan.baselineVariables,
+      simulatedFinancials:
+        isCurrent && simulatedFinancials ? simulatedFinancials : baseFin,
       scenarioMode: isCurrent ? scenarioMode : 'baseline',
     })
       .then(() => {
-        pushToast('success', 'PDF Export Started', `${targetPlan.name} exported.`);
+        pushToast(
+          'success',
+          t('common.appFeedback.pdfExportStarted'),
+          t('common.appFeedback.pdfExportPlanDetail', { name: targetPlan.name })
+        );
       })
       .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : 'Unable to export PDF report.';
-        pushToast('warning', 'PDF Export Failed', message);
+        const message =
+          error instanceof Error
+            ? error.message
+            : t('common.appFeedback.pdfExportFailedFallback');
+        pushToast('warning', t('common.appFeedback.pdfExportFailed'), message);
       });
   };
 
   const handleExportPlanCSV = (targetPlan: BusinessPlan) => {
-    const isCurrent = targetPlan.id === activePlan.id;
+    const isCurrent = targetPlan.id === activePlan?.id;
     const baseFin = calculateFinancials(
       targetPlan.availableCapital,
       targetPlan.capitalAllocation,
-      targetPlan.baselineVariables
+      targetPlan.baselineVariables,
+      targetPlan.dataProvenance,
+      { updatedAt: targetPlan.updatedAt, isHypotheticalDemo: targetPlan.isHypotheticalDemo }
     );
     exportFinancialSummaryCSV({
       plan: targetPlan,
       baselineFinancials: baseFin,
-      simulatedVariables: isCurrent ? simVariables : targetPlan.baselineVariables,
-      simulatedFinancials: isCurrent ? simulatedFinancials : baseFin,
+      simulatedVariables:
+        isCurrent && simVariables ? simVariables : targetPlan.baselineVariables,
+      simulatedFinancials:
+        isCurrent && simulatedFinancials ? simulatedFinancials : baseFin,
       scenarioMode: isCurrent ? scenarioMode : 'baseline',
     });
-    pushToast('success', 'CSV Export Started', `${targetPlan.name} exported.`);
+    pushToast(
+      'success',
+      t('common.appFeedback.csvExportStarted'),
+      t('common.appFeedback.csvExportPlanDetail', { name: targetPlan.name })
+    );
   };
 
-  // Business Management actions
+  // Multi-Business Portfolio Actions
+  const handleEditPlan = (plan: BusinessPlan) => {
+    setBuilderDraft(plan);
+    setActiveSection('builder');
+  };
+
   const handleDuplicatePlan = (planId: string) => {
     const source = plans.find((p) => p.id === planId);
     if (!source) return;
-    const copyId = `plan-${Date.now()}`;
-    const copy: BusinessPlan = {
-      ...source,
-      id: copyId,
-      name: `${source.name} (Copy)`,
-      isHypotheticalDemo: false,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    setPlans((prev) => [copy, ...prev]);
-    setActivePlanId(copyId);
-    pushToast('success', 'Business Model Duplicated', `${copy.name} is now active.`);
+    const copyName = t('common.appFeedback.planCopySuffix', { name: source.name });
+    const { plan: copy, runtimeState } = cloneBusinessWithState(
+      source,
+      activeSlice.businessStates[planId],
+      copyName
+    );
+    updateActiveSlice((slice) => ({
+      ...slice,
+      plans: [copy, ...slice.plans],
+      activePlanId: copy.id,
+      businessStates: {
+        ...slice.businessStates,
+        [copy.id]: runtimeState,
+      },
+    }));
+    pushToast(
+      'success',
+      t('common.appFeedback.duplicatedPlanTitle'),
+      t('common.appFeedback.duplicatedPlanDetail', { name: copy.name })
+    );
+  };
+
+  const handleToggleArchivePlan = (planId: string) => {
+    const target = plans.find((p) => p.id === planId);
+    if (!target) return;
+    const nextArchived = !target.archived;
+    updateActiveSlice((slice) => {
+      const nextPlans = slice.plans.map((p) =>
+        p.id === planId ? { ...p, archived: nextArchived, updatedAt: new Date().toISOString() } : p
+      );
+      let nextActiveId = slice.activePlanId;
+      if (nextArchived && slice.activePlanId === planId) {
+        nextActiveId = nextPlans.find((p) => !p.archived)?.id ?? null;
+      } else if (!nextArchived && !slice.activePlanId) {
+        nextActiveId = planId;
+      }
+      return {
+        ...slice,
+        plans: nextPlans,
+        activePlanId: nextActiveId,
+      };
+    });
+    pushToast(
+      'info',
+      nextArchived
+        ? t('common.appFeedback.archivedPlanTitle')
+        : t('common.appFeedback.unarchivedPlanTitle'),
+      target.name
+    );
   };
 
   const handleDeletePlan = (planId: string) => {
-    if (plans.length <= 1) return;
-    const nextPlans = plans.filter((p) => p.id !== planId);
-    setPlans(nextPlans);
-    if (activePlanId === planId && nextPlans[0]) {
-      setActivePlanId(nextPlans[0].id);
-    }
-    pushToast('info', 'Business Model Deleted');
+    workspaceRepository.saveRecoverySnapshot(store);
+    updateActiveSlice((slice) => {
+      const nextPlans = slice.plans.filter((p) => p.id !== planId);
+      const nextStates = { ...slice.businessStates };
+      delete nextStates[planId];
+      const nextActiveId =
+        slice.activePlanId === planId
+          ? nextPlans.find((p) => !p.archived)?.id ?? null
+          : slice.activePlanId;
+      return {
+        ...slice,
+        plans: nextPlans,
+        activePlanId: nextActiveId,
+        businessStates: nextStates,
+        reports: slice.reports.filter((r) => r.planId !== planId),
+      };
+    });
+    pushToast('info', t('common.appFeedback.deletedPlanTitle'));
   };
 
-  const handleRestoreDemo = () => {
-    const demo = createDemoCoffeeShopPlan();
-    setPlans((prev) => [demo, ...prev.filter((p) => p.id !== demo.id)]);
-    setActivePlanId(demo.id);
-    setSimVariables({ ...demo.baselineVariables });
-    setScenarioMode('baseline');
+  // Backup, Import, Restore, Reset
+  const handleExportWorkspaceBackup = async () => {
+    const json = workspaceRepository.exportBackupJson(store);
+    const blob = new Blob([json], { type: 'application/json' });
+    await saveReportFile(blob, 'nister-workspace-backup.json');
+  };
+
+  const handleImportWorkspaceBackup = (rawJson: string) => {
+    const imported = workspaceRepository.importBackupJson(rawJson, store);
+    setStore(imported);
     setActiveSection('overview');
-    pushToast('success', 'Nova Coffee Lab Demo Restored');
+    pushToast('success', t('common.appFeedback.backupImportedTitle'));
   };
 
-  const handleResetWorkspace = () => {
-    const demo = createDemoCoffeeShopPlan();
-    setPlans([demo]);
-    setActivePlanId(demo.id);
-    setSettings(DEFAULT_SETTINGS);
-    setSimVariables({ ...demo.baselineVariables });
-    setUndoStack([]);
-    setScenarioMode('baseline');
-    setMarketConditions(DEFAULT_MARKET_CONDITIONS);
-    setMonteCarloConfig(DEFAULT_MONTE_CARLO_CONFIG);
-    setRiskOverrides({});
-    setSavedReports([]);
-    setActivityLog(INITIAL_ACTIVITY_LOG);
+  const handleRestorePreviousBackup = () => {
+    const recovered = workspaceRepository.loadRecoverySnapshot();
+    if (!recovered) return;
+    setStore(recovered);
+    setActiveSection('overview');
+    pushToast('success', t('common.appFeedback.backupRestoredTitle'));
+  };
+
+  const handleResetPersonalWorkspace = () => {
     cancelAdvisorRequest();
-    setAdvisorMessages([]);
+    workspaceRepository.saveRecoverySnapshot(store);
+    setBuilderDraft(null);
+    setUndoByPlanId({});
+    setStore((prev) => ({
+      ...prev,
+      workspaceMode: 'personal',
+      onboarding: createInitialOnboardingState(false, normalizeLanguage(i18n.language)),
+      personal: createEmptyPersonalSlice(),
+    }));
     setActiveSection('overview');
-    pushToast('info', 'Workspace Reset to Nova Coffee Lab Default');
+    pushToast('info', t('common.appFeedback.resetWorkspaceTitle'));
   };
+
+  const openNewBusinessBuilder = () => {
+    setBuilderDraft(null);
+    setActiveSection('builder');
+  };
+
+  // First-time onboarding wall (Personal Workspace before setup completion)
+  if (!isDemo && !store.onboarding.completed) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <OnboardingFlow
+          state={store.onboarding}
+          theme={theme}
+          onToggleTheme={() => setTheme((cur) => (cur === 'dark' ? 'light' : 'dark'))}
+          onUpdateState={handleUpdateOnboardingState}
+          onExploreDemo={handleEnterDemoWorkspace}
+          onComplete={handleCompleteOnboarding}
+        />
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
+        />
+      </MotionConfig>
+    );
+  }
+
+  const activeNavPlanName = activePlan ? getLocalizedPlanMeta(activePlan, t).name : null;
+  const founderProfile = getLocalizedFounderProfile(settings, t, {
+    isDemoWorkspace: isDemo,
+  });
+
+  const renderNoBusinessFallback = () => (
+    <WorkspaceEmptyState
+      onCreateBusiness={openNewBusinessBuilder}
+      onExploreDiscover={() => setActiveSection('discover')}
+      onOpenBusinesses={() => setActiveSection('businesses')}
+      onEnterDemo={!isDemo ? handleEnterDemoWorkspace : undefined}
+      hasAnyBusinesses={plans.length > 0}
+    />
+  );
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen bg-[var(--color-canvas)] text-[var(--color-text-primary)] flex overflow-x-clip">
+      <div className="min-h-screen text-[var(--color-text-primary)] flex overflow-x-clip">
         <Sidebar
           activeSection={activeSection}
           onSelect={setActiveSection}
-          activePlanName={activePlan.name}
-          isHypotheticalDemo={activePlan.isHypotheticalDemo}
+          activePlanName={activeNavPlanName}
+          isHypotheticalDemo={Boolean(activePlan?.isHypotheticalDemo)}
+          workspaceMode={store.workspaceMode}
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
           mobileOpen={mobileMenuOpen}
@@ -931,19 +1580,23 @@ export default function App() {
             activePlan={activePlan}
             plans={plans}
             settings={settings}
+            workspaceMode={store.workspaceMode}
             theme={theme}
-            onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            onToggleTheme={() => setTheme((cur) => (cur === 'dark' ? 'light' : 'dark'))}
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
             onNavigate={setActiveSection}
+            onCreateBusiness={openNewBusinessBuilder}
             onSelectPlan={(id) => {
               setActivePlanId(id);
-              pushToast('info', 'Switched Active Venture');
+              pushToast('info', t('common.appFeedback.switchedVentureTitle'));
             }}
             activityLog={activityLog}
             notificationsOpen={notificationsOpen}
             onToggleNotifications={setNotificationsOpen}
+            onEnterDemoWorkspace={handleEnterDemoWorkspace}
+            onExitDemoWorkspace={handleExitDemoWorkspace}
             onLaunchDemoWalkthrough={() => {
-              handleRestoreDemo();
+              handleEnterDemoWorkspace();
               setSimulatorTab('controls');
               setActiveSection('simulator');
             }}
@@ -951,191 +1604,286 @@ export default function App() {
 
           <main className="flex-1 px-4 sm:px-6 lg:px-8 pt-5 pb-[calc(var(--bottom-nav-height)+var(--safe-bottom)+1.5rem)] lg:py-8 max-w-[1440px] w-full mx-auto">
             <motion.div
-              key={activeSection}
+              key={`${store.workspaceMode}-${activePlan?.id ?? 'empty'}-${activeSection}`}
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
               <Suspense fallback={<ViewLoadingSkeleton />}>
-              {activeSection === 'overview' && (
-                <DashboardView
-                  plans={plans}
-                  activePlan={activePlan}
-                  baselineFinancials={baselineFinancials}
-                  simulatedFinancials={simulatedFinancials}
-                  riskItems={riskItems}
-                  activityLog={activityLog}
-                  onNavigate={setActiveSection}
-                  onJumpToSimulatorTab={(tab) => {
-                    setSimulatorTab(tab);
-                    setActiveSection('simulator');
-                  }}
-                  onRunNovaStressDemo={handleApplyRawMaterialSpike20}
-                />
-              )}
+                {activeSection === 'overview' &&
+                  (activePlan && baselineFinancials && simulatedFinancials ? (
+                    <DashboardView
+                      plans={plans.filter((p) => !p.archived)}
+                      activePlan={activePlan}
+                      scenarioMode={scenarioMode}
+                      baselineFinancials={baselineFinancials}
+                      simulatedFinancials={simulatedFinancials}
+                      riskItems={riskItems}
+                      activityLog={activityLog}
+                      onNavigate={setActiveSection}
+                      onJumpToSimulatorTab={(tab) => {
+                        setSimulatorTab(tab);
+                        setActiveSection('simulator');
+                      }}
+                      onRunNovaStressDemo={handleApplyRawMaterialSpike20}
+                      onEditBusiness={() => handleEditPlan(activePlan)}
+                      onConfirmAllAssumptions={() =>
+                        handleConfirmActivePlanProvenance('confirmed_assumption')
+                      }
+                      onVerifyAllActual={() => handleConfirmActivePlanProvenance('actual')}
+                    />
+                  ) : (
+                    renderNoBusinessFallback()
+                  ))}
 
-              {activeSection === 'discover' && (
-                <DiscoverView
-                  defaultCountry={settings.defaultCountry}
-                  defaultCity={settings.defaultCity}
-                  onAddToProjects={handleAddOpportunityToProjects}
-                  onBuildBusiness={handleBuildOpportunityInWizard}
-                />
-              )}
+                {activeSection === 'discover' && (
+                  <DiscoverView
+                    defaultCountry={founderProfile.defaultCountry}
+                    defaultCity={founderProfile.defaultCity}
+                    defaultCapital={settings.defaultStartingCapital}
+                    onAddToProjects={handleAddOpportunityToProjects}
+                    onBuildBusiness={handleBuildOpportunityInWizard}
+                  />
+                )}
 
-              {activeSection === 'businesses' && (
-                <BusinessPlansView
-                  plans={plans}
-                  activePlanId={activePlan.id}
-                  onSelectPlan={(id) => {
-                    setActivePlanId(id);
-                    setActiveSection('overview');
-                  }}
-                  onOpenBuilder={() => {
-                    setBuilderDraft(null);
-                    setActiveSection('builder');
-                  }}
-                  onDuplicatePlan={handleDuplicatePlan}
-                  onDeletePlan={handleDeletePlan}
-                  onRestoreDemo={handleRestoreDemo}
-                  onExportPlanPDF={handleExportPlanPDF}
-                  onExportPlanCSV={handleExportPlanCSV}
-                  onLaunchSimulatorForPlan={(id) => {
-                    setActivePlanId(id);
-                    setSimulatorTab('controls');
-                    setActiveSection('simulator');
-                  }}
-                />
-              )}
+                {activeSection === 'businesses' && (
+                  <BusinessPlansView
+                    plans={plans}
+                    activePlanId={activePlan?.id ?? null}
+                    scenarioMode={scenarioMode}
+                    simulatedFinancials={simulatedFinancials}
+                    isDemoWorkspace={isDemo}
+                    onSelectPlan={(id) => {
+                      setActivePlanId(id);
+                      setActiveSection('overview');
+                    }}
+                    onOpenBuilder={openNewBusinessBuilder}
+                    onEditPlan={handleEditPlan}
+                    onDuplicatePlan={handleDuplicatePlan}
+                    onToggleArchivePlan={handleToggleArchivePlan}
+                    onDeletePlan={handleDeletePlan}
+                    onEnterDemoWorkspace={handleEnterDemoWorkspace}
+                    onOpenDiscover={() => setActiveSection('discover')}
+                    onExportPlanPDF={handleExportPlanPDF}
+                    onExportPlanCSV={handleExportPlanCSV}
+                    onLaunchSimulatorForPlan={(id) => {
+                      setActivePlanId(id);
+                      setSimulatorTab('controls');
+                      setActiveSection('simulator');
+                    }}
+                    onConfirmAllAssumptions={() =>
+                      handleConfirmActivePlanProvenance('confirmed_assumption')
+                    }
+                    onVerifyAllActual={() => handleConfirmActivePlanProvenance('actual')}
+                  />
+                )}
 
-              {activeSection === 'builder' && (
-                <BusinessBuilderView
-                  initialDraft={builderDraft}
-                  defaultLocation={`${settings.defaultCity}, ${settings.defaultCountry}`}
-                  defaultTaxRatePct={settings.defaultTaxRatePct}
-                  onSaveDraft={handleSaveBuilderDraft}
-                  onGenerateAndLaunch={handleGenerateFromBuilder}
-                />
-              )}
+                {activeSection === 'builder' && (
+                  <BusinessBuilderView
+                    key={builderDraft?.id ?? 'new-builder'}
+                    initialDraft={builderDraft}
+                    defaultLocation={
+                      founderProfile.defaultLocation !== t('common.workspace.locationUnset')
+                        ? founderProfile.defaultLocation
+                        : ''
+                    }
+                    defaultTaxRatePct={settings.defaultTaxRatePct}
+                    onSaveDraft={handleSaveBuilderDraft}
+                    onGenerateAndLaunch={handleGenerateFromBuilder}
+                  />
+                )}
 
-              {activeSection === 'financials' && (
-                <FinancialIntelligenceView
-                  plan={activePlan}
-                  variables={simVariables}
-                  financials={simulatedFinancials}
-                  onExportPDF={() => handleExportActivePDF()}
-                  onExportCSV={() => handleExportActiveCSV()}
-                />
-              )}
+                {activeSection === 'financials' &&
+                  (activePlan && simVariables && simulatedFinancials ? (
+                    <FinancialIntelligenceView
+                      plan={activePlan}
+                      variables={simVariables}
+                      financials={simulatedFinancials}
+                      defaultPeriod={settings.defaultProjectionPeriod}
+                      onExportPDF={() => handleExportActivePDF()}
+                      onExportCSV={() => handleExportActiveCSV()}
+                      onOpenBuilder={() => handleEditPlan(activePlan)}
+                      onConfirmAllAssumptions={() =>
+                        handleConfirmActivePlanProvenance('confirmed_assumption')
+                      }
+                      onVerifyAllActual={() => handleConfirmActivePlanProvenance('actual')}
+                    />
+                  ) : (
+                    renderNoBusinessFallback()
+                  ))}
 
-              {activeSection === 'simulator' && (
-                <SimulatorView
-                  plan={activePlan}
-                  variables={simVariables}
-                  scenarioMode={scenarioMode}
-                  simulatedFinancials={simulatedFinancials}
-                  baselineFinancials={baselineFinancials}
-                  activeTab={simulatorTab}
-                  onChangeTab={setSimulatorTab}
-                  canUndo={undoStack.length > 0}
-                  onUndo={handleUndoSim}
-                  onRunSimulation={handleRunSimulation}
-                  onChangeVariable={handleChangeSimVariable}
-                  onApplyPreset={handleApplyPreset}
-                  onApplyRawMaterialSpike20={handleApplyRawMaterialSpike20}
-                  onApplyDemandDrop15={handleApplyDemandDrop15}
-                  onResetBaseline={handleResetBaseline}
-                  onSaveScenario={handleSaveScenario}
-                  onDuplicateActiveScenario={handleDuplicateActiveScenario}
-                  onLoadScenario={handleLoadScenario}
-                  onDeleteScenario={handleDeleteScenario}
-                  onAskAdvisor={handleAskAdvisorPreset}
-                  onExportPDF={() => handleExportActivePDF()}
-                  onExportCSV={() => handleExportActiveCSV()}
-                  monteCarloConfig={monteCarloConfig}
-                  onUpdateMonteCarloConfig={setMonteCarloConfig}
-                />
-              )}
+                {activeSection === 'simulator' &&
+                  (activePlan && simVariables && simulatedFinancials && baselineFinancials ? (
+                    <SimulatorView
+                      plan={activePlan}
+                      variables={simVariables}
+                      scenarioMode={scenarioMode}
+                      simulatedFinancials={simulatedFinancials}
+                      baselineFinancials={baselineFinancials}
+                      activeTab={simulatorTab}
+                      onChangeTab={setSimulatorTab}
+                      canUndo={currentUndoStack.length > 0}
+                      onUndo={handleUndoSim}
+                      onRunSimulation={handleRunSimulation}
+                      onChangeVariable={handleChangeSimVariable}
+                      onApplyPreset={handleApplyPreset}
+                      onApplyRawMaterialSpike20={handleApplyRawMaterialSpike20}
+                      onApplyDemandDrop15={handleApplyDemandDrop15}
+                      onResetBaseline={handleResetBaseline}
+                      onSaveScenario={handleSaveScenario}
+                      onDuplicateActiveScenario={handleDuplicateActiveScenario}
+                      onLoadScenario={handleLoadScenario}
+                      onDeleteScenario={handleDeleteScenario}
+                      onAskAdvisor={handleAskAdvisorPreset}
+                      onExportPDF={() => handleExportActivePDF()}
+                      onExportCSV={() => handleExportActiveCSV()}
+                      monteCarloConfig={monteCarloConfig}
+                      onUpdateMonteCarloConfig={handleUpdateMonteCarloConfig}
+                      onOpenBuilder={() => handleEditPlan(activePlan)}
+                      onConfirmAllAssumptions={() =>
+                        handleConfirmActivePlanProvenance('confirmed_assumption')
+                      }
+                      onVerifyAllActual={() => handleConfirmActivePlanProvenance('actual')}
+                    />
+                  ) : (
+                    renderNoBusinessFallback()
+                  ))}
 
-              {activeSection === 'market' && (
-                <MarketSimulatorView
-                  plan={activePlan}
-                  market={marketConditions}
-                  baselineFinancials={baselineFinancials}
-                  onUpdateMarket={setMarketConditions}
-                  onApplyToDigitalTwin={handleApplyMarketToTwin}
-                />
-              )}
+                {activeSection === 'market' &&
+                  (activePlan && simVariables && simulatedFinancials && baselineFinancials ? (
+                    <MarketSimulatorView
+                      plan={activePlan}
+                      market={marketConditions}
+                      scenarioMode={scenarioMode}
+                      activeVariables={simVariables}
+                      activeFinancials={simulatedFinancials}
+                      baselineFinancials={baselineFinancials}
+                      onUpdateMarket={handleUpdateMarketConditions}
+                      onApplyToDigitalTwin={handleApplyMarketToTwin}
+                      onOpenBuilder={() => handleEditPlan(activePlan)}
+                    />
+                  ) : (
+                    renderNoBusinessFallback()
+                  ))}
 
-              {activeSection === 'risk' && (
-                <RiskAnalysisView
-                  plan={activePlan}
-                  financials={simulatedFinancials}
-                  riskItems={riskItems}
-                  onOverrideRiskScore={handleOverrideRiskScore}
-                  onResetRiskOverrides={() => {
-                    setRiskOverrides({});
-                    pushToast('info', 'Reset Risk Matrix to Live Model Defaults');
-                  }}
-                  onAskAdvisorAboutRisks={() =>
-                    handleAskAdvisorPreset(
-                      `Review my top modeled risks for ${activePlan.name} (Composite score ${simulatedFinancials.overallRiskScore}/100) and recommend cost-effective risk mitigations.`
-                    )
-                  }
-                />
-              )}
+                {activeSection === 'risk' &&
+                  (activePlan && simulatedFinancials ? (
+                    <RiskAnalysisView
+                      plan={activePlan}
+                      financials={simulatedFinancials}
+                      riskItems={riskItems}
+                      hasManualOverrides={hasRiskOverrides}
+                      onOverrideRiskScore={handleOverrideRiskScore}
+                      onResetRiskOverrides={handleResetRiskOverrides}
+                      onAskAdvisorAboutRisks={() =>
+                        handleAskAdvisorPreset(
+                          t('common.appFeedback.riskAdvisorPrompt', {
+                            name: activePlan.name,
+                            score: simulatedFinancials.overallRiskScore,
+                          })
+                        )
+                      }
+                      onOpenBuilder={() => handleEditPlan(activePlan)}
+                      onConfirmAllAssumptions={() =>
+                        handleConfirmActivePlanProvenance('confirmed_assumption')
+                      }
+                      onVerifyAllActual={() => handleConfirmActivePlanProvenance('actual')}
+                    />
+                  ) : (
+                    renderNoBusinessFallback()
+                  ))}
 
-              {activeSection === 'advisor' && (
-                <AdvisorView
-                  plan={activePlan}
-                  variables={simVariables}
-                  scenarioMode={scenarioMode}
-                  simulatedFinancials={simulatedFinancials}
-                  baselineFinancials={baselineFinancials}
-                  messages={advisorMessages}
-                  onSendMessage={sendAdvisorQuestion}
-                  onClearChat={() => {
-                    cancelAdvisorRequest();
-                    setAdvisorMessages([]);
-                  }}
-                  onCancelRequest={cancelAdvisorRequest}
-                  isLoading={advisorLoading}
-                />
-              )}
+                {activeSection === 'advisor' &&
+                  (activePlan && simVariables && simulatedFinancials && baselineFinancials ? (
+                    <AdvisorView
+                      plan={activePlan}
+                      variables={simVariables}
+                      scenarioMode={scenarioMode}
+                      simulatedFinancials={simulatedFinancials}
+                      baselineFinancials={baselineFinancials}
+                      messages={advisorMessages}
+                      onSendMessage={sendAdvisorQuestion}
+                      onClearChat={handleClearAdvisorChat}
+                      onCancelRequest={cancelAdvisorRequest}
+                      isLoading={advisorLoading}
+                      onOpenBuilder={() => handleEditPlan(activePlan)}
+                      onConfirmAllAssumptions={() =>
+                        handleConfirmActivePlanProvenance('confirmed_assumption')
+                      }
+                      onVerifyAllActual={() => handleConfirmActivePlanProvenance('actual')}
+                    />
+                  ) : (
+                    renderNoBusinessFallback()
+                  ))}
 
-              {activeSection === 'reports' && (
-                <ReportsInsightsView
-                  plan={activePlan}
-                  variables={simVariables}
-                  scenarioMode={scenarioMode}
-                  baselineFinancials={baselineFinancials}
-                  simulatedFinancials={simulatedFinancials}
-                  riskItems={riskItems}
-                  savedReports={savedReports}
-                  onGenerateReport={handleGenerateReport}
-                  onExportPDF={handleExportActivePDF}
-                  onExportCSV={handleExportActiveCSV}
-                />
-              )}
+                {activeSection === 'reports' &&
+                  (activePlan && simVariables && baselineFinancials && simulatedFinancials ? (
+                    <ReportsInsightsView
+                      plan={activePlan}
+                      variables={simVariables}
+                      scenarioMode={scenarioMode}
+                      baselineFinancials={baselineFinancials}
+                      simulatedFinancials={simulatedFinancials}
+                      riskItems={riskItems}
+                      savedReports={activePlanReports}
+                      onGenerateReport={handleGenerateReport}
+                      onExportPDF={handleExportActivePDF}
+                      onExportCSV={handleExportActiveCSV}
+                      onOpenBuilder={() => handleEditPlan(activePlan)}
+                      onConfirmAllAssumptions={() =>
+                        handleConfirmActivePlanProvenance('confirmed_assumption')
+                      }
+                      onVerifyAllActual={() => handleConfirmActivePlanProvenance('actual')}
+                    />
+                  ) : (
+                    renderNoBusinessFallback()
+                  ))}
 
-              {activeSection === 'growth' && (
-                <GrowthHubView
-                  plan={activePlan}
-                  financials={simulatedFinancials}
-                  onNavigate={setActiveSection}
-                />
-              )}
+                {activeSection === 'growth' &&
+                  (activePlan && simulatedFinancials ? (
+                    <GrowthHubView
+                      plan={activePlan}
+                      financials={simulatedFinancials}
+                      onNavigate={setActiveSection}
+                      onConfirmAllAssumptions={() =>
+                        handleConfirmActivePlanProvenance('confirmed_assumption')
+                      }
+                      onVerifyAllActual={() => handleConfirmActivePlanProvenance('actual')}
+                    />
+                  ) : (
+                    renderNoBusinessFallback()
+                  ))}
 
-              {activeSection === 'settings' && (
-                <SettingsView
-                  settings={settings}
-                  plans={plans}
-                  theme={theme}
-                  onSetTheme={setTheme}
-                  onUpdateSettings={setSettings}
-                  onResetWorkspace={handleResetWorkspace}
-                />
-              )}
+                {activeSection === 'settings' && (
+                  <SettingsView
+                    settings={settings}
+                    plans={plans}
+                    personalPlans={store.personal.plans}
+                    workspaceMode={store.workspaceMode}
+                    theme={theme}
+                    hasRecoveryBackup={workspaceRepository.hasRecoverySnapshot()}
+                    onSetTheme={setTheme}
+                    onUpdateSettings={setSettings}
+                    onExportBackup={handleExportWorkspaceBackup}
+                    onImportBackup={handleImportWorkspaceBackup}
+                    onRestoreBackup={handleRestorePreviousBackup}
+                    onClearDemoData={handleClearDemoData}
+                    onResetWorkspace={handleResetPersonalWorkspace}
+                    onEnterDemoWorkspace={handleEnterDemoWorkspace}
+                    onExitDemoWorkspace={handleExitDemoWorkspace}
+                    onRerunOnboarding={() => {
+                      setStore((prev) => ({
+                        ...prev,
+                        workspaceMode: 'personal',
+                        onboarding: {
+                          ...prev.onboarding,
+                          completed: false,
+                          currentStep: 2,
+                        },
+                      }));
+                    }}
+                  />
+                )}
               </Suspense>
             </motion.div>
           </main>
@@ -1149,10 +1897,9 @@ export default function App() {
 
         <ToastContainer
           toasts={toasts}
-          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+          onDismiss={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
         />
       </div>
     </MotionConfig>
   );
 }
-

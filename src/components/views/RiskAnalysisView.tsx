@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ShieldAlert, RotateCcw, Bot } from 'lucide-react';
 import type {
   BusinessPlan,
@@ -8,40 +9,57 @@ import type {
 import { formatEGP } from '../../engine/financialEngine';
 import {
   Button,
+  DataOriginBadge,
   EmptyState,
+  IncompleteFinancialsCard,
   LedgerCard,
   StatusBadge,
+  UnverifiedReviewBanner,
   type StatusTone,
 } from '../common/UiPrimitives';
 import {
+  RiskCategoryRadarChart,
   RiskDistributionChart,
   RiskMatrixHeatmap,
+  RiskScoreArcGauge,
   ScenarioComparisonChart,
 } from '../charts/EnterpriseCharts';
+import {
+  formatInteger,
+  formatPercentValue,
+  getLocalizedPlanMeta,
+  getLocalizedScenarioText,
+  getRiskSeverityMeta,
+  translateRiskLevel,
+} from '../../i18n';
 
 interface RiskAnalysisViewProps {
   plan: BusinessPlan;
   financials: CalculatedFinancials;
   riskItems: RiskItem[];
+  hasManualOverrides?: boolean;
   onOverrideRiskScore: (riskId: string, likelihood: number, impact: number) => void;
   onResetRiskOverrides: () => void;
   onAskAdvisorAboutRisks: () => void;
-}
-
-function getRiskSeverityMeta(score: number): { label: string; tone: StatusTone } {
-  if (score >= 16) return { label: 'Critical', tone: 'danger' };
-  if (score >= 10) return { label: 'Elevated', tone: 'warning' };
-  return { label: 'Managed', tone: 'positive' };
+  onOpenBuilder?: () => void;
+  onConfirmAllAssumptions?: () => void;
+  onVerifyAllActual?: () => void;
 }
 
 export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
   plan,
   financials,
   riskItems,
+  hasManualOverrides = false,
   onOverrideRiskScore,
   onResetRiskOverrides,
   onAskAdvisorAboutRisks,
+  onOpenBuilder,
+  onConfirmAllAssumptions,
+  onVerifyAllActual,
 }) => {
+  const { t } = useTranslation();
+  const planMeta = getLocalizedPlanMeta(plan, t);
   const [selectedRiskId, setSelectedRiskId] = useState<string>(
     riskItems[0]?.id ?? 'risk-financial'
   );
@@ -56,31 +74,34 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
 
   const topRisk = sortedRisks[0];
 
-  const avgCompositeScore = Math.round(
-    (riskItems.reduce((s, r) => s + r.score, 0) / Math.max(1, riskItems.length * 25)) *
-      100
-  );
+  const unifiedRiskScore = financials.overallRiskScore;
 
-  const compositeTone: StatusTone =
-    avgCompositeScore >= 65
+  const riskTone: StatusTone =
+    unifiedRiskScore >= 70
       ? 'danger'
-      : avgCompositeScore >= 42
+      : unifiedRiskScore >= 48
         ? 'warning'
         : 'positive';
 
   const bufferSharePct =
     plan.availableCapital > 0
-      ? ((plan.capitalAllocation.emergencyReserve / plan.availableCapital) * 100).toFixed(1)
-      : '0.0';
+      ? formatPercentValue(
+          (plan.capitalAllocation.emergencyReserve / plan.availableCapital) * 100
+        )
+      : formatPercentValue(0);
 
   const scenarioRiskBars = plan.savedScenarios.slice(0, 4).map((s) => ({
-    name: `${s.name} (Risk ${s.financials.overallRiskScore}/100)`,
+    name: t('risk.scenarioRiskLabel', {
+      name: getLocalizedScenarioText(s, t).name,
+      score: s.financials.overallRiskScore,
+    }),
     revenue: s.financials.monthlyRevenue,
-    expenses: s.financials.totalMonthlyExpenses,
+    expenses: s.financials.totalMonthlyOutflows,
     netProfit: s.financials.netProfit,
   }));
 
   const elevatedCount = riskItems.filter((r) => r.score >= 10).length;
+  const riskLevelText = translateRiskLevel(financials.riskLevel, t);
 
   return (
     <div className="space-y-6">
@@ -89,82 +110,118 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
         <div className="space-y-1.5 min-w-0 max-w-2xl">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
             <span className="font-semibold text-[var(--color-analytical)]">
-              Risk Intelligence Center
+              {t('risk.breadcrumb')}
             </span>
             <span aria-hidden="true">/</span>
-            <span className="font-medium text-[var(--color-text-primary)]">{plan.name}</span>
-            <StatusBadge tone={compositeTone}>
-              Engine: {financials.riskLevel} ({financials.overallRiskScore}/100)
-            </StatusBadge>
+            <span className="font-medium text-[var(--color-text-primary)]">{planMeta.name}</span>
+            <DataOriginBadge
+              origin={financials.completeness.dataOrigin}
+              isDemo={plan.isHypotheticalDemo}
+            />
+            {financials.completeness.canComputeFullProfitability && (
+              <StatusBadge tone={riskTone}>
+                {t('risk.engineBadge', {
+                  level: riskLevelText,
+                  score: unifiedRiskScore,
+                })}
+              </StatusBadge>
+            )}
+            {hasManualOverrides && (
+              <StatusBadge tone="accent">{t('risk.manualOverrideBadge')}</StatusBadge>
+            )}
           </div>
           <h1 className="nexora-page-title text-[var(--color-text-primary)]">
-            Risk Intelligence Center
+            {t('risk.title')}
           </h1>
           <p className="text-sm text-[var(--color-text-secondary)]">
-            Evaluates Financial, Operational, Market, Supply Chain, Demand, and Liquidity exposures
-            directly from active venture assumptions.
+            {t('risk.subtitle')}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Button variant="secondary" size="sm" onClick={onResetRiskOverrides}>
             <RotateCcw className="h-3.5 w-3.5" />
-            <span>Sync to Engine</span>
+            <span>{t('risk.syncEngine')}</span>
           </Button>
           <Button variant="primary" size="sm" onClick={onAskAdvisorAboutRisks}>
             <Bot className="h-3.5 w-3.5" />
-            <span>Analyze Risks with AI</span>
+            <span>{t('risk.analyzeAi')}</span>
           </Button>
         </div>
       </header>
 
+      <UnverifiedReviewBanner
+        completeness={financials.completeness}
+        isDemo={plan.isHypotheticalDemo}
+        onEditInBuilder={onOpenBuilder}
+        onConfirmAllAssumptions={onConfirmAllAssumptions}
+        onVerifyAllActual={onVerifyAllActual}
+      />
+
+      {!financials.completeness.canComputeFullProfitability ? (
+        <IncompleteFinancialsCard
+          missingFields={financials.completeness.missingFields}
+          providedCount={financials.completeness.providedRequiredCount}
+          totalCount={financials.completeness.totalRequiredCount}
+          onOpenBuilder={onOpenBuilder}
+        />
+      ) : (
+        <>
       {/* Tier-1 Asymmetric Risk Posture & Severity Priority Split (7 / 5) */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         <LedgerCard variant="elevated" className="lg:col-span-7 p-5 sm:p-6 flex flex-col justify-between gap-5">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
-            <div className="space-y-1">
-              <span className="nexora-label">Overall Model Risk Score</span>
-              <p
-                className={`text-2xl font-bold nexora-metric ${
-                  compositeTone === 'danger'
-                    ? 'text-[var(--color-danger)]'
-                    : compositeTone === 'warning'
-                      ? 'text-[var(--color-warning)]'
-                      : 'text-[var(--color-positive)]'
-                }`}
-              >
-                {avgCompositeScore}
-                <span className="text-sm font-normal text-[var(--color-text-muted)]">/100</span>
-              </p>
-              <p className="text-[11px] text-[var(--color-text-secondary)]">
-                Engine status: {financials.riskLevel} ({financials.overallRiskScore}/100)
-              </p>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 items-center">
+            <div className="flex items-center justify-between sm:flex-col sm:items-start gap-2">
+              <div className="space-y-1">
+                <span className="nexora-label">{t('risk.overallScore')}</span>
+                <p
+                  className={`text-2xl font-bold nexora-metric ${
+                    riskTone === 'danger'
+                      ? 'text-[var(--color-danger)]'
+                      : riskTone === 'warning'
+                        ? 'text-[var(--color-warning)]'
+                        : 'text-[var(--color-positive)]'
+                  }`}
+                >
+                  {formatInteger(unifiedRiskScore)}
+                  <span className="text-sm font-normal text-[var(--color-text-muted)]">/100</span>
+                </p>
+                <p className="text-[11px] text-[var(--color-text-secondary)]">
+                  {t('risk.engineStatus', {
+                    level: riskLevelText,
+                    score: unifiedRiskScore,
+                  })}
+                </p>
+              </div>
+              <RiskScoreArcGauge score={unifiedRiskScore} label={riskLevelText} />
             </div>
 
-            <div className="space-y-1 sm:border-l sm:border-[var(--color-border)] sm:pl-5">
-              <span className="nexora-label">Highest Exposure Category</span>
+            <div className="space-y-1 sm:border-s sm:border-[var(--color-border)] sm:ps-5">
+              <span className="nexora-label">{t('risk.highestExposure')}</span>
               <p className="text-base font-bold text-[var(--color-text-primary)] leading-snug">
                 {topRisk?.category ?? '—'}
               </p>
               {topRisk && (
                 <div className="flex items-center gap-2 pt-0.5">
                   <span className="text-xs font-mono-num font-semibold text-[var(--color-warning)]">
-                    Score: {topRisk.score}/25
+                    {t('risk.scoreLabel', { score: topRisk.score })}
                   </span>
-                  <StatusBadge tone={getRiskSeverityMeta(topRisk.score).tone}>
-                    {getRiskSeverityMeta(topRisk.score).label}
+                  <StatusBadge tone={getRiskSeverityMeta(topRisk.score, t).tone}>
+                    {getRiskSeverityMeta(topRisk.score, t).label}
                   </StatusBadge>
                 </div>
               )}
             </div>
 
-            <div className="space-y-1 sm:border-l sm:border-[var(--color-border)] sm:pl-5">
-              <span className="nexora-label">Protected Cash Buffer</span>
+            <div className="space-y-1 sm:border-s sm:border-[var(--color-border)] sm:ps-5">
+              <span className="nexora-label">{t('risk.protectedBuffer')}</span>
               <p className="text-2xl font-bold nexora-metric text-[var(--color-analytical)]">
-                {bufferSharePct}%
+                {bufferSharePct}
               </p>
               <p className="text-[11px] font-mono-num text-[var(--color-text-secondary)]">
-                Reserve {formatEGP(plan.capitalAllocation.emergencyReserve)}
+                {t('risk.reserveLine', {
+                  amount: formatEGP(plan.capitalAllocation.emergencyReserve),
+                })}
               </p>
             </div>
           </div>
@@ -172,26 +229,32 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
           <div className="pt-4 border-t border-[var(--color-border)] space-y-2">
             <div className="flex items-center justify-between text-xs">
               <span className="text-[var(--color-text-secondary)]">
-                Matrix Coverage Across {riskItems.length} Categories
+                {t('risk.matrixCoverage', { count: riskItems.length })}
               </span>
               <span className="font-mono-num text-[var(--color-text-muted)]">
-                {elevatedCount} elevated · {riskItems.length - elevatedCount} managed
+                {t('risk.coverageRatio', {
+                  elevated: elevatedCount,
+                  managed: riskItems.length - elevatedCount,
+                })}
               </span>
             </div>
             <div className="h-1.5 w-full rounded-full bg-[var(--color-surface-secondary)] overflow-hidden">
               <div
                 className="h-full rounded-full transition-all duration-300"
                 style={{
-                  width: `${Math.min(100, Math.max(4, avgCompositeScore))}%`,
+                  width: `${Math.min(100, Math.max(4, unifiedRiskScore))}%`,
                   backgroundColor:
-                    compositeTone === 'danger'
+                    riskTone === 'danger'
                       ? 'var(--color-danger)'
-                      : compositeTone === 'warning'
+                      : riskTone === 'warning'
                         ? 'var(--color-warning)'
                         : 'var(--color-positive)',
                 }}
               />
             </div>
+            <p className="text-[11px] text-[var(--color-text-muted)]">
+              {t('risk.computedUnifiedNote')}
+            </p>
           </div>
         </LedgerCard>
 
@@ -199,27 +262,29 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
         <LedgerCard className="lg:col-span-5 p-5 sm:p-6 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              Priority Risk Drivers
+              {t('risk.priorityDrivers')}
             </h2>
-            <span className="text-[11px] text-[var(--color-text-muted)]">Ranked by L×I</span>
+            <span className="text-[11px] text-[var(--color-text-muted)]">
+              {t('risk.rankedByLi')}
+            </span>
           </div>
 
           {sortedRisks.length === 0 ? (
             <EmptyState
-              title="No risk items available"
-              description="Risk scores are derived automatically when a venture model is active."
+              title={t('risk.emptyTitle')}
+              description={t('risk.emptyDesc')}
             />
           ) : (
             <div className="divide-y divide-[var(--color-border)]">
               {sortedRisks.slice(0, 4).map((r) => {
-                const sev = getRiskSeverityMeta(r.score);
+                const sev = getRiskSeverityMeta(r.score, t);
                 const active = selectedRisk?.id === r.id;
                 return (
                   <button
                     key={r.id}
                     type="button"
                     onClick={() => setSelectedRiskId(r.id)}
-                    className={`w-full py-2.5 first:pt-1 last:pb-0 flex items-center justify-between gap-3 text-left text-xs transition-colors cursor-pointer ${
+                    className={`w-full py-2.5 first:pt-1 last:pb-0 flex items-center justify-between gap-3 text-start text-xs transition-colors cursor-pointer ${
                       active ? 'text-[var(--color-accent)]' : 'hover:text-[var(--color-text-primary)]'
                     }`}
                   >
@@ -233,7 +298,7 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="font-mono-num font-bold text-[var(--color-text-primary)]">
-                        {r.score}/25
+                        {formatInteger(r.score)}/25
                       </span>
                       <StatusBadge tone={sev.tone}>{sev.label}</StatusBadge>
                     </div>
@@ -245,15 +310,31 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
         </LedgerCard>
       </section>
 
-      {/* Tier-2 5x5 Matrix Heatmap & Category Distribution */}
+      {/* Tier-2 5x5 Matrix Heatmap, 6-Axis Exposure Radar & Category Distribution */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <LedgerCard className="lg:col-span-6 p-5 sm:p-6 space-y-4">
+        <LedgerCard className="lg:col-span-4 p-5 sm:p-6 space-y-4">
           <div>
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              Interactive Risk Heatmap Matrix (5×5)
+              {t('risk.radarTitle')}
             </h2>
             <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
-              Plot of Likelihood against Severity Impact; select a category node to inspect.
+              {t('risk.radarSub')}
+            </p>
+          </div>
+          <RiskCategoryRadarChart
+            risks={riskItems}
+            selectedRiskId={selectedRisk?.id ?? null}
+            onSelectRisk={setSelectedRiskId}
+          />
+        </LedgerCard>
+
+        <LedgerCard className="lg:col-span-4 p-5 sm:p-6 space-y-4">
+          <div>
+            <h2 className="nexora-section-title text-[var(--color-text-primary)]">
+              {t('risk.heatmapTitle')}
+            </h2>
+            <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+              {t('risk.heatmapSub')}
             </p>
           </div>
           <RiskMatrixHeatmap
@@ -263,13 +344,13 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
           />
         </LedgerCard>
 
-        <LedgerCard className="lg:col-span-6 p-5 sm:p-6 space-y-4">
+        <LedgerCard className="lg:col-span-4 p-5 sm:p-6 space-y-4">
           <div>
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              Risk Distribution Across 6 Categories
+              {t('risk.distTitle')}
             </h2>
             <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
-              Score threshold out of 25 maximum per operational dimension
+              {t('risk.distSub')}
             </p>
           </div>
           <RiskDistributionChart risks={riskItems} />
@@ -294,10 +375,10 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <span className="font-mono-num text-sm font-bold text-[var(--color-text-primary)]">
-                  {selectedRisk.score}/25
+                  {formatInteger(selectedRisk.score)}/25
                 </span>
-                <StatusBadge tone={getRiskSeverityMeta(selectedRisk.score).tone}>
-                  {getRiskSeverityMeta(selectedRisk.score).label}
+                <StatusBadge tone={getRiskSeverityMeta(selectedRisk.score, t).tone}>
+                  {getRiskSeverityMeta(selectedRisk.score, t).label}
                 </StatusBadge>
               </div>
             </div>
@@ -313,7 +394,10 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
                   htmlFor={`risk-likelihood-${selectedRisk.id}`}
                   className="nexora-label font-mono-num block"
                 >
-                  Likelihood: <strong className="text-[var(--color-text-primary)]">{selectedRisk.likelihood}/5</strong>
+                  {t('risk.likelihoodLabel')}{' '}
+                  <strong className="text-[var(--color-text-primary)]">
+                    {selectedRisk.likelihood}/5
+                  </strong>
                 </label>
                 <input
                   id={`risk-likelihood-${selectedRisk.id}`}
@@ -336,7 +420,10 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
                   htmlFor={`risk-impact-${selectedRisk.id}`}
                   className="nexora-label font-mono-num block"
                 >
-                  Impact: <strong className="text-[var(--color-text-primary)]">{selectedRisk.impact}/5</strong>
+                  {t('risk.impactLabel')}{' '}
+                  <strong className="text-[var(--color-text-primary)]">
+                    {selectedRisk.impact}/5
+                  </strong>
                 </label>
                 <input
                   id={`risk-impact-${selectedRisk.id}`}
@@ -359,7 +446,7 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
             <div className="space-y-3 pt-3 border-t border-[var(--color-border)] text-xs">
               <div className="space-y-1.5">
                 <p className="font-semibold text-[var(--color-text-primary)]">
-                  Affected Business Variables
+                  {t('risk.affectedVars')}
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   {selectedRisk.affectedVariables.map((v) => (
@@ -372,7 +459,7 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
 
               <div className="space-y-1.5 pt-1">
                 <p className="font-semibold text-[var(--color-positive)]">
-                  Mitigation Options
+                  {t('risk.mitigationOptions')}
                 </p>
                 <ul className="list-disc list-inside space-y-1.5 text-[var(--color-text-secondary)] leading-relaxed">
                   {selectedRisk.mitigationOptions.map((m, idx) => (
@@ -388,13 +475,13 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
         <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           {sortedRisks.map((item) => {
             const active = item.id === selectedRisk?.id;
-            const sev = getRiskSeverityMeta(item.score);
+            const sev = getRiskSeverityMeta(item.score, t);
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setSelectedRiskId(item.id)}
-                className={`text-left rounded-[var(--radius-lg)] border p-4 space-y-2 transition-colors cursor-pointer ${
+                className={`text-start rounded-[var(--radius-lg)] border p-4 space-y-2 transition-colors cursor-pointer ${
                   active
                     ? 'border-[var(--color-accent)] bg-[var(--color-accent-subtle)]'
                     : 'border-[var(--color-border)] bg-[var(--color-surface-primary)] hover:border-[var(--color-border-interactive)]'
@@ -415,7 +502,7 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
                             : 'text-[var(--color-positive)]'
                       }`}
                     >
-                      {item.score}/25
+                      {formatInteger(item.score)}/25
                     </span>
                     <StatusBadge tone={sev.tone}>{sev.label}</StatusBadge>
                   </div>
@@ -427,7 +514,10 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
                   {item.description}
                 </p>
                 <p className="text-[10px] font-mono-num text-[var(--color-text-muted)] pt-0.5">
-                  Likelihood {item.likelihood}/5 · Impact {item.impact}/5
+                  {t('risk.cardLikelihoodImpact', {
+                    lik: item.likelihood,
+                    imp: item.impact,
+                  })}
                 </p>
               </button>
             );
@@ -440,15 +530,16 @@ export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({
         <LedgerCard className="p-5 sm:p-6 space-y-4">
           <div>
             <h2 className="nexora-section-title text-[var(--color-text-primary)]">
-              Scenario Profitability vs. Stress Exposure
+              {t('risk.stressChartTitle')}
             </h2>
             <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
-              Compares revenue capacity, expense baseline, and net outcome alongside model risk
-              scores across saved scenarios.
+              {t('risk.stressChartSub')}
             </p>
           </div>
           <ScenarioComparisonChart scenarios={scenarioRiskBars} />
         </LedgerCard>
+      )}
+        </>
       )}
     </div>
   );
